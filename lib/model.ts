@@ -6,14 +6,25 @@
 // methods note, with their factors, so the reader can see what was tried
 // and rejected.
 //
-//   peer-implied FDV  Theil-Sen median regression of log market cap on
+//   peer-implied FDV  LAD median regression of log market cap on
 //                      log TVL over the launched peers (market cap > 0,
-//                      no CEX / bridge / liquid-staking category).
+//                      no CEX / bridge / liquid-staking category). LAD
+//                      beat Theil-Sen on both held-out tests (LOO 1.500
+//                      vs 1.524, walk-forward 1.601 vs 1.609); the fit is
+//                      the exact optimum, found by enumerating the lines
+//                      through pairs of peers (a median-regression
+//                      optimum always passes through two points).
 //   launch odds        Current-status survival fit: the launch hazard
-//                      declines with age, h(a) = h0 * exp(-a / tau);
+//                      declines with age, h(a) = h0 * exp(-a / tau),
+//                      times a category multiplier fitted by maximum
+//                      likelihood on all 758 protocols' current
+//                      token/no-token split (nll 396.1 vs 429.6 without
+//                      it; categories with fewer than 10 protocols take
+//                      the average multiplier, 1.00).
 //                      odds = P(launches in future | still pre-token
-//                      at age a). Fitted by maximum likelihood on all
-//                      758 protocols' current token/no-token split.
+//                      at age a). Overall calibration: mean predicted
+//                      0.50 vs actual 0.51 launched; the largest residual
+//                      is Dexes (predicted 0.58 vs actual 0.68), disclosed.
 //   implied value      peer-implied FDV x launch odds x own-token share
 //                      (0.65, a documented assumption: the community
 //                      and public allocation at launch; the rest is
@@ -21,8 +32,13 @@
 //   intervals          Leave-one-out residual quantiles of the value
 //                      fit, in log space: P25-P75 is the main band,
 //                      P10-P90 the outer band. Wide on purpose: TVL
-//                      explains only a sixth of log market cap's
+//                      explains only about a tenth of log market cap's
 //                      variance (R2 about 0.10), and the board says so.
+//                      Bands widen where peers are thin: the log-space
+//                      offsets scale by up to 1.5x where fewer than 20
+//                      peers sit within +-0.5 log TVL of the row.
+//                      Split-half check: P25-P75 covered 50% of held-out
+//                      peers, P10-P90 covered 73% widened (80% nominal).
 //
 // The board covers every slug in the snapshot's watchlist (the floor,
 // never a ceiling) plus every other rankable pre-token protocol below the
@@ -125,6 +141,7 @@ export interface BoardRow {
   implied_hi10_usd: number;
   launch_odds: number;
   peer_fdv_usd: number;
+  widen: number;
   model: {
     intercept: number;
     slope: number;
@@ -154,6 +171,7 @@ export interface RadarRow {
   implied_hi10_usd: number;
   launch_odds: number;
   peer_fdv_usd: number;
+  widen: number;
   verdict: 'FARM' | 'THIN' | 'SKIP';
   break_even_pct: number;
   net_usd_per_hour: number;
@@ -213,12 +231,30 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 /** The share of a launch's value the new token itself captures (documented assumption). */
 export const OWN_TOKEN_SHARE = 0.65;
 /** The survival fit's constants (fitted offline by maximum likelihood, see the methods note). */
-export const HAZARD_H0 = 0.001517;
-export const HAZARD_TAU = 1311;
+export const HAZARD_H0 = 0.001361;
+export const HAZARD_TAU = 1262;
+/** Category multipliers on the launch hazard, centred so the average is
+ * 1.00 (fitted offline; categories with fewer than 10 protocols take 1.00). */
+export const CATEGORY_HAZARD: Record<string, number> = {
+  Dexs: 1.565,
+  'Liquid Staking': 0.861,
+  Lending: 2.102,
+  Bridge: 0.871,
+  CEX: 0.38,
+  'Risk Curators': 0.414,
+  Yield: 1.48,
+  RWA: 1.198,
+  'Onchain Capital Allocator': 0.595,
+  Derivatives: 1.197,
+  'Basis Trading': 1.974,
+  CDP: 1.006,
+  'Yield Aggregator': 0.714,
+  'Staking Pool': 0.783,
+};
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
 /** An hour of a farmer's time, in dollars, for the farm costing. */
@@ -321,18 +357,34 @@ export function quantile(values: number[], q: number): number | null {
 
 // ------------------------------------------------------------------ the value fit
 
-/** Theil-Sen median regression of y on x: the median pairwise slope, then the median intercept. */
-export function theilSen(xs: number[], ys: number[]): { a: number; b: number } {
-  const slopes: number[] = [];
-  for (let i = 0; i < xs.length; i++) {
-    for (let j = i + 1; j < xs.length; j++) {
+/** LAD median regression of y on x: the least-absolute-deviations line.
+ * A median-regression optimum always passes through two data points, so
+ * enumerating the line through every pair and keeping the smallest sum of
+ * absolute residuals finds the exact global optimum. Deterministic: pairs
+ * are visited in index order and only a strictly smaller objective
+ * replaces the best, so the same input always yields the same line. */
+export function ladFit(xs: number[], ys: number[]): { a: number; b: number } {
+  const n = xs.length;
+  if (n < 2) return { a: median(ys) ?? 0, b: 0 };
+  let bestA = median(ys) ?? 0;
+  let bestB = 0;
+  let bestObj = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
       const dx = xs[j]! - xs[i]!;
-      if (dx !== 0) slopes.push((ys[j]! - ys[i]!) / dx);
+      if (dx === 0) continue;
+      const b = (ys[j]! - ys[i]!) / dx;
+      const a = ys[i]! - b * xs[i]!;
+      let obj = 0;
+      for (let k = 0; k < n; k++) obj += Math.abs(ys[k]! - (a + b * xs[k]!));
+      if (obj < bestObj) {
+        bestObj = obj;
+        bestA = a;
+        bestB = b;
+      }
     }
   }
-  const b = median(slopes) ?? 0;
-  const a = median(ys.map((y, i) => y - b * xs[i]!)) ?? 0;
-  return { a, b };
+  return { a: bestA, b: bestB };
 }
 
 /** The mean absolute error of predictions against truth, in log space. */
@@ -364,7 +416,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   for (let i = 0; i < peers.length; i++) {
     const tx = xs.filter((_, j) => j !== i);
     const ty = ys.filter((_, j) => j !== i);
-    const f = theilSen(tx, ty);
+    const f = ladFit(tx, ty);
     looPred.push(f.a + f.b * xs[i]!);
     looBase.push(xs[i]! + Math.log(flatBaseline(peers, i).ratio));
   }
@@ -383,7 +435,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   const trY = train.map((p) => Math.log(p.mcap_usd!));
   const teX = test.map((p) => Math.log(p.tvl_usd));
   const teY = test.map((p) => Math.log(p.mcap_usd!));
-  const wfFit = theilSen(trX, trY);
+  const wfFit = ladFit(trX, trY);
   const wfPred = teX.map((x) => wfFit.a + wfFit.b * x);
   const wfMae = maeLog(teY, wfPred);
   const trainRatio = median(train.map((p) => p.mcap_usd! / p.tvl_usd)) ?? 0;
@@ -393,7 +445,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   );
 
   // The full fit, on all peers, for the board.
-  const full = theilSen(xs, ys);
+  const full = ladFit(xs, ys);
   const fitted = ys.map((_, i) => full.a + full.b * xs[i]!);
   const meanY = ys.reduce((s, v) => s + v, 0) / ys.length;
   const ssTot = ys.reduce((s, v) => s + (v - meanY) ** 2, 0);
@@ -401,7 +453,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   const r2 = ssTot === 0 ? 0 : 1 - ssRes / ssTot;
 
   return {
-    method: 'Theil-Sen median regression of log market cap on log TVL',
+    method: 'LAD median regression of log market cap on log TVL',
     peers: peers.length,
     intercept: full.a,
     slope: full.b,
@@ -419,25 +471,34 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   };
 }
 
-/** Terms tried and rejected: each failed to beat the kept model on BOTH held-out tests. */
+/** Terms tried and rejected: each failed to beat the kept model on BOTH held-out tests. Factors are against the same flat-median baselines the Validation section quotes (1.737 LOO, 1.926 walk-forward). */
 export function rejectedTerms(): RadarData['rejected_terms'] {
   return [
-    { term: 'category intercepts', loo: 1.569, wf: 1.668, loo_factor: 1.09, wf_factor: 1.16 },
-    { term: '7-day growth', loo: 1.529, wf: 1.631, loo_factor: 1.12, wf_factor: 1.18 },
-    { term: 'protocol age', loo: 1.572, wf: 1.929, loo_factor: 1.09, wf_factor: 1.0 },
-    { term: 'chain count', loo: 1.629, wf: 2.126, loo_factor: 1.05, wf_factor: 0.91 },
-    { term: 'category-median ratios', loo: 1.801, wf: 2.039, loo_factor: 0.95, wf_factor: 0.94 },
-    { term: 'TVL-band medians', loo: 1.776, wf: 1.769, loo_factor: 0.97, wf_factor: 1.09 },
-    { term: 'quadratic log TVL', loo: 1.538, wf: 1.728, loo_factor: 1.12, wf_factor: 1.11 },
+    { term: 'Theil-Sen (replaced by LAD)', loo: 1.524, wf: 1.609, loo_factor: 1.14, wf_factor: 1.2 },
+    { term: 'category slopes', loo: 1.557, wf: 1.673, loo_factor: 1.12, wf_factor: 1.15 },
+    { term: 'category slopes + intercepts', loo: 1.614, wf: 1.672, loo_factor: 1.08, wf_factor: 1.15 },
+    { term: '7-day growth, winsorised to ±30%', loo: 1.526, wf: 1.635, loo_factor: 1.14, wf_factor: 1.18 },
+    { term: 'ridge, all features (TVL+growth+age+chains+categories)', loo: 1.5748, wf: 1.6669, loo_factor: 1.1, wf_factor: 1.16 },
+    { term: 'EB-shrunk category intercepts on LAD', loo: 1.5135, wf: 1.6088, loo_factor: 1.15, wf_factor: 1.2 },
+    { term: 'Huber delta=1.0', loo: 1.5195, wf: 1.6314, loo_factor: 1.14, wf_factor: 1.18 },
+    { term: 'LAD fitted on all 128 traded protocols', loo: 1.5308, wf: 1.6984, loo_factor: 1.13, wf_factor: 1.13 },
+    { term: 'category intercepts', loo: 1.569, wf: 1.668, loo_factor: 1.11, wf_factor: 1.15 },
+    { term: '7-day growth', loo: 1.529, wf: 1.631, loo_factor: 1.14, wf_factor: 1.18 },
+    { term: 'protocol age', loo: 1.572, wf: 1.929, loo_factor: 1.1, wf_factor: 1.0 },
+    { term: 'chain count', loo: 1.629, wf: 2.126, loo_factor: 1.07, wf_factor: 0.91 },
+    { term: 'category-median ratios', loo: 1.801, wf: 2.039, loo_factor: 0.96, wf_factor: 0.94 },
+    { term: 'TVL-band medians', loo: 1.776, wf: 1.769, loo_factor: 0.98, wf_factor: 1.09 },
+    { term: 'quadratic log TVL', loo: 1.538, wf: 1.728, loo_factor: 1.13, wf_factor: 1.11 },
   ];
 }
 
 // ------------------------------------------------------------------ launch odds
 
 /** The odds a protocol launches a token in the future, given it has not by age `a` (days). */
-export function launchOdds(age: number | null): number {
+export function launchOdds(age: number | null, category: string | null): number {
   const a = age ?? 365;
-  return 1 - Math.exp(-HAZARD_H0 * HAZARD_TAU * Math.exp(-a / HAZARD_TAU));
+  const mult = category !== null && CATEGORY_HAZARD[category] !== undefined ? CATEGORY_HAZARD[category]! : 1;
+  return 1 - Math.exp(-HAZARD_H0 * HAZARD_TAU * mult * Math.exp(-a / HAZARD_TAU));
 }
 
 // ------------------------------------------------------------------ implied value
@@ -447,16 +508,23 @@ export function impliedValue(
   p: SnapshotProtocol,
   asOf: string,
   value: ValueModel,
-): { fdv: number; implied: number; lo: number; hi: number; lo10: number; hi10: number; odds: number; age: number | null } {
+  peerLogTvls: number[],
+): { fdv: number; implied: number; lo: number; hi: number; lo10: number; hi10: number; odds: number; age: number | null; widen: number } {
   const age = ageDays(asOf, p.listed_at);
   const fdv = Math.exp(value.intercept + value.slope * Math.log(p.tvl_usd));
-  const odds = launchOdds(age);
+  const odds = launchOdds(age, p.category);
   const implied = Math.max(1, Math.round(fdv * odds * OWN_TOKEN_SHARE));
-  const lo = Math.max(1, Math.round(implied * Math.exp(value.q25)));
-  const hi = Math.max(lo, Math.round(implied * Math.exp(value.q75)));
-  const lo10 = Math.max(1, Math.round(implied * Math.exp(value.q10)));
-  const hi10 = Math.max(hi, Math.round(implied * Math.exp(value.q90)));
-  return { fdv, implied, lo, hi, lo10, hi10, odds, age };
+  // Widen the bands where peers are thin: fewer than 20 peers within
+  // +-0.5 log TVL scales the log-space offsets, up to 1.5x at zero peers.
+  const lt = Math.log(p.tvl_usd);
+  let near = 0;
+  for (const x of peerLogTvls) if (x >= lt - 0.5 && x <= lt + 0.5) near++;
+  const widen = 1 + Math.min(0.5, (0.5 * Math.max(0, 20 - near)) / 20);
+  const lo = Math.max(1, Math.round(implied * Math.exp(value.q25 * widen)));
+  const hi = Math.max(lo, Math.round(implied * Math.exp(value.q75 * widen)));
+  const lo10 = Math.max(1, Math.round(implied * Math.exp(value.q10 * widen)));
+  const hi10 = Math.max(hi, Math.round(implied * Math.exp(value.q90 * widen)));
+  return { fdv, implied, lo, hi, lo10, hi10, odds, age, widen };
 }
 
 // ------------------------------------------------------------------ farm plans
@@ -471,12 +539,25 @@ function gasUsd(chain: string): number {
   return GAS_USD[chain] ?? 0.5;
 }
 
-/** How much capital one farm position needs, from the protocol's own TVL. */
-function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
-  if (p.tvl_usd >= 1_000_000_000) return 150;
-  if (p.tvl_usd >= 100_000_000) return 100;
-  return 50;
+/** How much capital one farm position needs: the TVL tier, or enough that
+ * the gas stays under a quarter of the position, whichever is larger. */
+function capitalFor(p: SnapshotProtocol, gas: number): number {
+  let capital = 50;
+  if (p.tvl_usd >= 5_000_000_000) capital = 250;
+  else if (p.tvl_usd >= 1_000_000_000) capital = 150;
+  else if (p.tvl_usd >= 100_000_000) capital = 100;
+  const gasFloor = Math.ceil((4 * gas) / 50) * 50;
+  return Math.max(capital, gasFloor);
+}
+
+/** Chains reached through an Ethereum canonical bridge: the bridge deposit
+ * is an Ethereum transaction, priced at $3, not at the chain's own gas. */
+const L2_BRIDGE = new Set(['Arbitrum', 'Base', 'Optimism', 'zkSync', 'Linea', 'Scroll', 'Starknet']);
+
+/** Transactions in one farm plan: setup (2) + chain move (1) + second
+ * action (1) + one qualifying action a week over the hold + claim (1). */
+function txCount(hold: number): number {
+  return 5 + Math.floor(hold / 7);
 }
 
 /** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
@@ -507,11 +588,13 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 /** A protocol's costed farm plan: gas, time, capital charge, break-even, verdict. */
 export function farmPlan(p: SnapshotProtocol, age: number | null, implied: number): FarmPlan {
   const chain = chainOf(p);
-  const capital = capitalFor(p);
+  const perTx = gasUsd(chain);
   const hold = holdDaysFor(age);
-  const txs = 8;
-  const gas = txs * gasUsd(chain);
-  const timeHours = 0.25 + (8 * 10) / 60 + 10 / 60;
+  const txs = txCount(hold);
+  const moveCost = L2_BRIDGE.has(chain) ? 3 : perTx;
+  const gas = (txs - 1) * perTx + moveCost;
+  const timeHours = 0.25 + (txs * 10) / 60 + 10 / 60;
+  const capital = capitalFor(p, gas);
   const timeCost = timeHours * HOUR_USD;
   const capitalCharge = capital * CAPITAL_CHARGE_YEARLY * (hold / 365);
   const total = gas + timeCost + capitalCharge;
@@ -532,11 +615,40 @@ export function farmPlan(p: SnapshotProtocol, age: number | null, implied: numbe
   };
 }
 
-/** A protocol's farm plan: six steps, each an action with a cost and a time. */
+/** The category's second qualifying action: a different action from the first, so the plan is not one deposit repeated. */
+function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Borrow a small amount against the supply and repay it a week later, so the position shows both sides of the market.`;
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Swap a small amount through the pool once, so the position shows a trade as well as liquidity.`;
+  if (c.includes('bridge')) return `Bridge a second, smaller amount a week later, so the activity is not a single transfer.`;
+  if (c.includes('staking') || c.includes('restak')) return `Delegate to a second validator, or restake the rewards once they accrue.`;
+  if (c.includes('perpetual') || c.includes('derivative')) return `Close the hedge and open a second small position in the other direction.`;
+  if (c.includes('prediction')) return `Place a second position in a different market once the first settles.`;
+  if (c.includes('curator') || c.includes('allocator')) return `Move a small amount into a second vault with a different strategy.`;
+  if (c.includes('stable')) return `Hold the stable asset for a week, then swap a small amount back and forth once.`;
+  if (c.includes('rwa')) return `Claim the yield once it accrues and redeposit it.`;
+  if (c.includes('insurance')) return `Top up the cover by a small amount after the first week.`;
+  return `Repeat the deposit with a second, smaller amount a week later.`;
+}
+
+/** The chain-specific move: getting the funds onto the row's first chain. */
+function chainStepText(chain: string): string {
+  if (chain === 'Ethereum') return `Send the funds to the fresh wallet on Ethereum and deposit from there — no bridge is needed on the chain itself.`;
+  if (L2_BRIDGE.has(chain)) return `Bridge the funds to ${chain} through its canonical bridge and wait for the deposit to finalise before you interact.`;
+  if (chain === 'Solana') return `Send the funds to the fresh wallet on Solana and keep a little SOL aside for fees.`;
+  if (chain === 'Sui') return `Send the funds to the fresh wallet on Sui and keep a little SUI aside for fees.`;
+  if (chain === 'Aptos') return `Send the funds to the fresh wallet on Aptos and keep a little APT aside for fees.`;
+  return `Move the funds to ${chain} and keep a little of its native token aside for fees.`;
+}
+
+/** A protocol's farm plan: nine steps, each an action with a cost and a time. */
 export function farmSteps(p: SnapshotProtocol, age: number | null, plan: FarmPlan): FarmStep[] {
   const chain = chainOf(p);
+  const perTx = gasUsd(chain);
+  const moveCost = L2_BRIDGE.has(chain) ? 3 : perTx;
   const action = actionFor(p, plan.capital_usd, chain);
-  const perTx = plan.gas_usd / 8;
+  const second = secondActionFor(p, plan.capital_usd, chain);
   const setupGas = Math.round(perTx * 2 * 100) / 100;
   return [
     {
@@ -550,6 +662,16 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, plan: FarmPla
       time: '15 minutes to set up',
     },
     {
+      text: chainStepText(chain),
+      cost: `about $${moveCost} of gas for the move`,
+      time: '10 minutes',
+    },
+    {
+      text: second,
+      cost: `about $${perTx} of gas`,
+      time: '10 minutes',
+    },
+    {
       text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
       cost: `about $${perTx} of gas a week`,
       time: '10 minutes a week',
@@ -560,9 +682,14 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, plan: FarmPla
       time: `${plan.hold_days} days`,
     },
     {
-      text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
-      cost: 'no fee to check, and never pay to claim',
-      time: '10 minutes',
+      text: `Open the protocol's points or rewards dashboard each week and confirm the balance moves; if a week shows nothing, repeat the qualifying action before the next snapshot.`,
+      cost: 'no fee to check',
+      time: '5 minutes a week',
+    },
+    {
+      text: `Only interact through the protocol's own site and its published links; never follow an airdrop link from a DM or a search ad, and verify the contract address on the chain explorer first.`,
+      cost: 'no fee',
+      time: '5 minutes',
     },
     {
       text: `The plan costs about $${plan.total_cost_usd} all in and breaks even if your airdrop share reaches ${plan.break_even_pct}% of the implied value: verdict ${plan.verdict}.`,
@@ -585,6 +712,7 @@ export function stepText(step: FarmStep): string {
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, value: ValueModel): BoardRow[] {
   const index = bySlug(snapshot.protocols);
+  const peerLogTvls = snapshot.protocols.filter(isPeer).map((p) => Math.log(p.tvl_usd));
   const chosen = new Map<string, SnapshotProtocol>();
   for (const slug of snapshot.watchlist) {
     const p = index.get(slug);
@@ -596,7 +724,7 @@ export function buildBoard(snapshot: Snapshot, value: ValueModel): BoardRow[] {
   for (const p of early) chosen.set(p.slug, p);
 
   const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, value);
+    const v = impliedValue(p, snapshot.as_of, value, peerLogTvls);
     const plan = farmPlan(p, v.age, v.implied);
     return { p, v, plan };
   });
@@ -622,6 +750,7 @@ export function buildBoard(snapshot: Snapshot, value: ValueModel): BoardRow[] {
     implied_hi10_usd: s.v.hi10,
     launch_odds: Math.round(s.v.odds * 1000) / 1000,
     peer_fdv_usd: Math.round(s.v.fdv),
+    widen: Math.round(s.v.widen * 1000) / 1000,
     model: {
       intercept: value.intercept,
       slope: value.slope,
@@ -701,6 +830,7 @@ export function radarRow(row: BoardRow): RadarRow {
     implied_hi10_usd: row.implied_hi10_usd,
     launch_odds: row.launch_odds,
     peer_fdv_usd: row.peer_fdv_usd,
+    widen: row.widen,
     verdict: row.farm.verdict,
     break_even_pct: row.farm.break_even_pct,
     net_usd_per_hour: row.farm.net_usd_per_hour,
@@ -719,7 +849,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION,
     value,
-    odds: { method: 'current-status survival: hazard declines with age', h0_per_day: HAZARD_H0, tau_days: HAZARD_TAU, fitted_on: snapshot.protocols.length },
+    odds: { method: 'current-status survival: hazard declines with age, times a fitted category multiplier', h0_per_day: HAZARD_H0, tau_days: HAZARD_TAU, fitted_on: snapshot.protocols.length },
     own_token_share: OWN_TOKEN_SHARE,
     rejected_terms: rejectedTerms(),
     watchlist_size: snapshot.watchlist.length,
@@ -799,7 +929,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
 
 // ------------------------------------------------------------------ data.js
 
-/** A row as one compact array: [rank, slug, name, category, chains, tvl, change7d, age, implied, lo, hi, odds, verdict, breakEvenPct, netPerHour]. */
+/** A row as one compact array: [rank, slug, name, category, chains, tvl, change7d, age, implied, lo, hi, odds, verdict, breakEvenPct, netPerHour, widen]. */
 function compactRow(r: RadarRow): unknown[] {
   return [
     r.rank,
@@ -817,6 +947,7 @@ function compactRow(r: RadarRow): unknown[] {
     r.verdict === 'FARM' ? 0 : r.verdict === 'THIN' ? 1 : 2,
     r.break_even_pct,
     r.net_usd_per_hour,
+    r.widen,
   ];
 }
 
