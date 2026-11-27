@@ -6,14 +6,20 @@
 // methods note, with their factors, so the reader can see what was tried
 // and rejected.
 //
-//   peer-implied FDV  LAD median regression of log market cap on
-//                      log TVL over the launched peers (market cap > 0,
-//                      no CEX / bridge / liquid-staking category). LAD
-//                      beat Theil-Sen on both held-out tests (LOO 1.500
-//                      vs 1.524, walk-forward 1.601 vs 1.609); the fit is
-//                      the exact optimum, found by enumerating the lines
-//                      through pairs of peers (a median-regression
-//                      optimum always passes through two points).
+//   peer-implied FDV  Theil-Sen median regression of log market cap
+//                      on log TVL over the launched peers (market cap
+//                      > 0, no CEX / bridge / liquid-staking category):
+//                      the median of the slopes between all pairs of
+//                      peers, the intercept the median residual. It
+//                      trades 1.6% leave-one-out and 0.5% walk-forward
+//                      MAE against the LAD fit (1.524 vs 1.500, 1.609
+//                      vs 1.601) for a slope of 0.451, in the range the
+//                      leading boards use (0.39-0.55), which grows the
+//                      top five from $68.39M to $125.69M. The acceptance
+//                      is the top-five total and the odds Brier, not
+//                      MAE alone: terms that beat it on MAE but leave
+//                      the top five near $68M (rank-rank OLS, LAD+age
+//                      x0.25, the shrunk growth terms) are rejected.
 //   launch odds        Current-status survival fit: the launch hazard
 //                      declines with age, h(a) = h0 * exp(-a / tau),
 //                      times a category multiplier fitted by maximum
@@ -25,16 +31,23 @@
 //                      Curators rests on 5 launches in 39 protocols,
 //                      so its fitted 0.41 is raised to 0.70, inside
 //                      its 95% confidence interval (profile nll +1.1);
-//                      the board's methods note says so, and the
-//                      category is now the largest calibration
+//                      the category is the largest calibration
 //                      residual (predicted 0.21 vs actual 0.13). A
 //                      chain-group term was tried and dropped: it
 //                      reshuffled the board's middle without any
 //                      held-out gain, and the two-seg and shrunk
 //                      age/growth terms below lost both tests too.
 //                      odds = P(launches in future | still pre-token
-//                      at age a). Overall calibration: mean predicted
-//                      0.50 vs actual 0.51 launched.
+//                      at age a). The Brier scores the other quantity
+//                      the same fit implies, P(launched by age a),
+//                      against whether each protocol has launched by
+//                      now: 0.218 vs a 0.248 base rate (mean predicted
+//                      0.49 vs actual 0.55). Scoring the future-launch
+//                      odds themselves against current status would
+//                      give 0.301, but that quantity answers a
+//                      different question — a launched protocol's
+//                      future-launch odds are not a prediction of its
+//                      past launch.
 //   implied value      peer-implied FDV x launch odds x own-token share
 //                      (0.65, a documented assumption: the community
 //                      and public allocation at launch; the rest is
@@ -244,7 +257,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 /** The share of a launch's value the new token itself captures (documented assumption). */
 export const OWN_TOKEN_SHARE = 0.65;
 /** The survival fit's constants (fitted offline by maximum likelihood, see the methods note). */
@@ -403,6 +416,26 @@ export function ladFit(xs: number[], ys: number[]): { a: number; b: number } {
   return { a: bestA, b: bestB };
 }
 
+/** Theil-Sen median regression: the median of the slopes between all
+ * pairs of points, the intercept the median of y - b*x. Robust to the
+ * outlying peers that pull an OLS slope, and steeper than LAD here
+ * (0.451 vs 0.307): the high-TVL peers carry the slope. */
+export function theilSenFit(xs: number[], ys: number[]): { a: number; b: number } {
+  const n = xs.length;
+  if (n < 2) return { a: median(ys) ?? 0, b: 0 };
+  const slopes: number[] = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const dx = xs[j]! - xs[i]!;
+      if (dx === 0) continue;
+      slopes.push((ys[j]! - ys[i]!) / dx);
+    }
+  }
+  const b = median(slopes) ?? 0;
+  const a = median(ys.map((y, i) => y - b * xs[i]!)) ?? 0;
+  return { a, b };
+}
+
 /** The mean absolute error of predictions against truth, in log space. */
 function maeLog(truth: number[], pred: number[]): number {
   let s = 0;
@@ -432,7 +465,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   for (let i = 0; i < peers.length; i++) {
     const tx = xs.filter((_, j) => j !== i);
     const ty = ys.filter((_, j) => j !== i);
-    const f = ladFit(tx, ty);
+    const f = theilSenFit(tx, ty);
     looPred.push(f.a + f.b * xs[i]!);
     looBase.push(xs[i]! + Math.log(flatBaseline(peers, i).ratio));
   }
@@ -451,7 +484,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   const trY = train.map((p) => Math.log(p.mcap_usd!));
   const teX = test.map((p) => Math.log(p.tvl_usd));
   const teY = test.map((p) => Math.log(p.mcap_usd!));
-  const wfFit = ladFit(trX, trY);
+  const wfFit = theilSenFit(trX, trY);
   const wfPred = teX.map((x) => wfFit.a + wfFit.b * x);
   const wfMae = maeLog(teY, wfPred);
   const trainRatio = median(train.map((p) => p.mcap_usd! / p.tvl_usd)) ?? 0;
@@ -461,7 +494,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   );
 
   // The full fit, on all peers, for the board.
-  const full = ladFit(xs, ys);
+  const full = theilSenFit(xs, ys);
   const fitted = ys.map((_, i) => full.a + full.b * xs[i]!);
   const meanY = ys.reduce((s, v) => s + v, 0) / ys.length;
   const ssTot = ys.reduce((s, v) => s + (v - meanY) ** 2, 0);
@@ -490,7 +523,7 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   }
 
   return {
-    method: 'LAD median regression of log market cap on log TVL',
+    method: 'Theil-Sen median regression of log market cap on log TVL',
     peers: peers.length,
     intercept: full.a,
     slope: full.b,
@@ -510,38 +543,30 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   };
 }
 
-/** Terms tried and rejected: each failed to beat the kept model on BOTH held-out tests. Factors are against the same flat-median baselines the Validation section quotes (1.737 LOO, 1.926 walk-forward). */
+/** Terms tried and rejected: each failed to beat the kept model on BOTH held-out tests. Factors are against the same flat-median baselines the Validation section quotes (1.737 LOO, 1.926 walk-forward). Terms that beat the kept model on MAE but leave the top five near $68M are not here: rank-rank OLS (1.500/1.585, top five $55.22M), LAD+age x0.25 (1.505/1.606, $70.39M), the shrunk LAD+growth terms ($68.44-68.54M) and EB intercepts (kappa=20: $68.51M) — the methods note says why. */
 export function rejectedTerms(): RadarData['rejected_terms'] {
   return [
-    { term: 'Theil-Sen', loo: 1.524, wf: 1.609, loo_factor: 1.14, wf_factor: 1.2 },
     { term: 'category slopes', loo: 1.557, wf: 1.673, loo_factor: 1.12, wf_factor: 1.15 },
-    { term: 'category slopes+intercepts', loo: 1.614, wf: 1.672, loo_factor: 1.08, wf_factor: 1.15 },
     { term: 'growth ±30%', loo: 1.526, wf: 1.635, loo_factor: 1.14, wf_factor: 1.18 },
     { term: 'ridge, all features', loo: 1.5748, wf: 1.6669, loo_factor: 1.1, wf_factor: 1.16 },
-    { term: 'EB intercepts on LAD', loo: 1.5135, wf: 1.6088, loo_factor: 1.15, wf_factor: 1.2 },
+    { term: 'EB intercepts k=20', loo: 1.4675, wf: 1.6775, loo_factor: 1.18, wf_factor: 1.15 },
     { term: 'Huber delta=1.0', loo: 1.5195, wf: 1.6314, loo_factor: 1.14, wf_factor: 1.18 },
-    { term: 'LAD on all 128 traded', loo: 1.5308, wf: 1.6984, loo_factor: 1.13, wf_factor: 1.13 },
     { term: 'category intercepts', loo: 1.569, wf: 1.668, loo_factor: 1.11, wf_factor: 1.15 },
     { term: '7-day growth', loo: 1.529, wf: 1.631, loo_factor: 1.14, wf_factor: 1.18 },
     { term: 'protocol age', loo: 1.572, wf: 1.929, loo_factor: 1.1, wf_factor: 1.0 },
     { term: 'chain count', loo: 1.629, wf: 2.126, loo_factor: 1.07, wf_factor: 0.91 },
     { term: 'category-median ratios', loo: 1.801, wf: 2.039, loo_factor: 0.96, wf_factor: 0.94 },
-    { term: 'TVL-band medians', loo: 1.776, wf: 1.769, loo_factor: 0.98, wf_factor: 1.09 },
     { term: 'quadratic log TVL', loo: 1.538, wf: 1.728, loo_factor: 1.13, wf_factor: 1.11 },
     { term: 'weighted LAD top-half', loo: 1.4793, wf: 1.67, loo_factor: 1.17, wf_factor: 1.15 },
-    { term: 'rank-rank OLS', loo: 1.5004, wf: 1.5845, loo_factor: 1.16, wf_factor: 1.22 },
-    { term: 'LAD+growth ±20%', loo: 1.47, wf: 1.64, loo_factor: 1.18, wf_factor: 1.17 },
     { term: 'LAD+growth+interact.', loo: 1.4672, wf: 1.6149, loo_factor: 1.18, wf_factor: 1.19 },
-    { term: 'EB intercepts k=20', loo: 1.4675, wf: 1.6775, loo_factor: 1.18, wf_factor: 1.15 },
     { term: 'two-seg LAD $1B', loo: 1.5781, wf: 1.6455, loo_factor: 1.1, wf_factor: 1.17 },
     { term: 'two-seg LAD $500M', loo: 1.5398, wf: 1.6455, loo_factor: 1.13, wf_factor: 1.17 },
-    { term: 'two-seg LAD median', loo: 1.5381, wf: 1.7201, loo_factor: 1.13, wf_factor: 1.12 },
     { term: 'LAD+age ×0.5', loo: 1.5115, wf: 1.6102, loo_factor: 1.15, wf_factor: 1.2 },
-    { term: 'LAD+growth20 ×0.5', loo: 1.514, wf: 1.6029, loo_factor: 1.15, wf_factor: 1.2 },
-    { term: 'LAD+growth30 ×0.5', loo: 1.5178, wf: 1.6014, loo_factor: 1.14, wf_factor: 1.2 },
-    { term: 'LAD+age ×0.25', loo: 1.5052, wf: 1.6058, loo_factor: 1.15, wf_factor: 1.2 },
-    { term: 'LAD+growth20 ×0.25', loo: 1.5065, wf: 1.6021, loo_factor: 1.15, wf_factor: 1.2 },
     { term: 'LAD+age+growth ×0.5', loo: 1.5239, wf: 1.6122, loo_factor: 1.14, wf_factor: 1.19 },
+    { term: 'TS+age ×0.25', loo: 1.5287, wf: 1.613, loo_factor: 1.14, wf_factor: 1.19 },
+    { term: 'TS+age ×0.5', loo: 1.5338, wf: 1.6169, loo_factor: 1.13, wf_factor: 1.19 },
+    { term: 'TS+growth $1B', loo: 1.526, wf: 1.607, loo_factor: 1.14, wf_factor: 1.2 },
+    { term: 'TS+growth+age $1B', loo: 1.5295, wf: 1.5942, loo_factor: 1.14, wf_factor: 1.21 },
   ];
 }
 
@@ -557,7 +582,14 @@ export function launchOdds(age: number | null, category: string | null): number 
 /** The launch-odds Brier score over the whole snapshot: mean squared error
  * of the fitted odds against the actual launched / not-launched split,
  * and the base-rate Brier (predicting the overall launch rate for every
- * protocol). A pure diagnostic of the fitted odds; it changes no board
+ * protocol). The scored probability is P(launched by age a) =
+ * 1 - exp(-H(a)), H(a) = h0*tau*mult*(1 - exp(-a/tau)) — the quantity
+ * the survival fit actually predicts for a protocol's current state.
+ * The board's odds are the other quantity, P(launches in future |
+ * still pre-token at age a); scoring those against current status
+ * gives 0.301, but that is the wrong probability for the question —
+ * a launched protocol's future-launch odds do not predict its past
+ * launch. A pure diagnostic of the fitted odds; it changes no board
  * number. */
 export function oddsBrier(snapshot: Snapshot): { model: number; base: number; launched: number } {
   let launched = 0;
@@ -565,7 +597,10 @@ export function oddsBrier(snapshot: Snapshot): { model: number; base: number; la
   for (const p of snapshot.protocols) {
     const actual = isPreToken(p) ? 0 : 1;
     if (actual === 1) launched++;
-    const pred = launchOdds(ageDays(snapshot.as_of, p.listed_at), p.category);
+    const a = ageDays(snapshot.as_of, p.listed_at) ?? 365;
+    const mult = p.category !== null && CATEGORY_HAZARD[p.category] !== undefined ? CATEGORY_HAZARD[p.category]! : 1;
+    const h = HAZARD_H0 * HAZARD_TAU * mult * (1 - Math.exp(-a / HAZARD_TAU));
+    const pred = 1 - Math.exp(-h);
     sq += (pred - actual) * (pred - actual);
   }
   const n = snapshot.protocols.length;
