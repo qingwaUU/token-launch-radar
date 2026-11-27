@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — every pre-token protocol, ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>Token Launch Radar</h1>
+  <p class="sub">Every pre-token protocol in the snapshot, ranked by the implied value of a token it has not launched yet.</p>
+  <div id="kpis" class="kpis"></div>
+  <p id="integrity" class="integrity"></p>
+</header>
+<main>
+  <section class="controls" aria-label="Search and filter">
+    <input id="q" type="search" placeholder="Search name or slug (Ctrl+K)" aria-label="Search protocols">
+    <select id="fCat" aria-label="Filter by category"><option value="">All categories</option></select>
+    <select id="fChain" aria-label="Filter by chain"><option value="">All chains</option></select>
+    <select id="fVerdict" aria-label="Filter by farm verdict">
+      <option value="">All verdicts</option>
+      <option value="0">FARM</option>
+      <option value="1">THIN</option>
+      <option value="2">SKIP</option>
+    </select>
+    <button id="csvBtn" type="button">Export CSV</button>
+    <button id="jsonBtn" type="button">Export JSON</button>
+    <button id="copyBtn" type="button">Copy link</button>
+  </section>
+  <p id="count" class="count"></p>
+  <section id="detail" hidden></section>
+  <section id="boardWrap">
+    <table id="board">
+      <thead><tr>
+        <th data-k="0">#</th><th data-k="2">Protocol</th><th data-k="3">Category</th><th data-k="4">Chains</th>
+        <th data-k="5">TVL</th><th data-k="6">7d</th><th data-k="7">Age</th>
+        <th data-k="8">Implied value</th><th data-k="11">Odds</th><th data-k="12">Farm</th><th data-k="13">Break-even</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+  <section id="liveWrap">
+    <h2>Already trading</h2>
+    <p>The live-token protocols are the market's own values, shown for reference and never mixed into the ranked board.</p>
+    <table id="live"><thead><tr><th>Protocol</th><th>Category</th><th>Chains</th><th>TVL</th><th>Market cap</th><th>7d</th></tr></thead><tbody id="liveRows"></tbody></table>
+  </section>
+  <section id="methods">
+    <h2>How the numbers are made</h2>
+    <div id="methodBody"></div>
+  </section>
+  <section id="checks">
+    <h2>Self-check</h2>
+    <p>These checks run on the data in this page. A failing check means the board is not what it claims to be.</p>
+    <ul id="checkList"></ul>
+  </section>
+</main>
+<footer>
+  <p>Snapshot 2026-11-14, DeFiLlama protocols. Values are model estimates, not prices; the intervals are wide on purpose.</p>
+</footer>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
