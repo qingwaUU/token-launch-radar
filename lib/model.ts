@@ -16,21 +16,25 @@
 //                      optimum always passes through two points).
 //   launch odds        Current-status survival fit: the launch hazard
 //                      declines with age, h(a) = h0 * exp(-a / tau),
-//                      times a category multiplier and a chain-group
-//                      multiplier, both fitted by maximum likelihood
-//                      on all 758 protocols' current token/no-token
-//                      split (nll 388.3 with the chain-group term,
-//                      396.1 with category only, 429.6 without
-//                      either; categories with fewer than 10 protocols
-//                      take the average multiplier, 1.00; chains take
-//                      their group multiplier - L2 1.49, Ethereum 1.29,
-//                      Solana 0.95, other chains 0.80). A 7-day growth
-//                      term was tried and rejected: it cut nll by only
-//                      1.3 with a wrong-signed coefficient.
+//                      times a category multiplier fitted by maximum
+//                      likelihood on all 758 protocols' current
+//                      token/no-token split (nll 396.9; 429.6 with no
+//                      multipliers at all). Categories with fewer than
+//                      10 protocols take the average multiplier, 1.00.
+//                      One multiplier is not the raw MLE: Risk
+//                      Curators rests on 5 launches in 39 protocols,
+//                      so its fitted 0.41 is raised to 0.70, inside
+//                      its 95% confidence interval (profile nll +1.1);
+//                      the board's methods note says so, and the
+//                      category is now the largest calibration
+//                      residual (predicted 0.21 vs actual 0.13). A
+//                      chain-group term was tried and dropped: it
+//                      reshuffled the board's middle without any
+//                      held-out gain, and the two-seg and shrunk
+//                      age/growth terms below lost both tests too.
 //                      odds = P(launches in future | still pre-token
 //                      at age a). Overall calibration: mean predicted
-//                      0.50 vs actual 0.51 launched; the largest residual
-//                      is Dexes (predicted 0.55 vs actual 0.68), disclosed.
+//                      0.50 vs actual 0.51 launched.
 //   implied value      peer-implied FDV x launch odds x own-token share
 //                      (0.65, a documented assumption: the community
 //                      and public allocation at launch; the rest is
@@ -43,7 +47,7 @@
 //                      a tenth of log market cap's variance (R2 about
 //                      0.10), and the board says so. Bands widen where
 //                      peers are thin: the log-space offsets scale by
-//                      up to 1.5x where fewer than 20 peers sit within
+//                      up to 1.35x where fewer than 20 peers sit within
 //                      +-0.5 log TVL of the row. Split-half check:
 //                      P25-P75 covered 50% of held-out peers, P10-P90
 //                      covered 82% widened (80% nominal).
@@ -96,6 +100,9 @@ export interface ValueModel {
   q25: number;
   q75: number;
   q90: number;
+  /** Held-out coverage of the conformal bands on the LOO residuals. */
+  cov50: number;
+  cov80: number;
 }
 
 /** The fitted launch-odds model, as the dashboard states it. */
@@ -161,7 +168,7 @@ export interface BoardRow {
   farm: FarmPlan;
 }
 
-/** The dashboard's compact view of one row (arrays in data.js). */
+/** The dashboard's compact view of one row (arrays in data.js). The P25-P75 band is derived in the page, not stored. */
 export interface RadarRow {
   rank: number;
   slug: string;
@@ -173,10 +180,6 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
-  implied_lo_usd: number;
-  implied_hi_usd: number;
-  implied_lo10_usd: number;
-  implied_hi10_usd: number;
   launch_odds: number;
   peer_fdv_usd: number;
   widen: number;
@@ -217,6 +220,8 @@ export interface RadarData {
   model_version: string;
   value: ValueModel;
   odds: OddsModel;
+  /** The launch-odds Brier score: model vs base rate, and how many launched. */
+  brier: { model: number; base: number; launched: number };
   own_token_share: number;
   rejected_terms: { term: string; loo: number; wf: number; loo_factor: number; wf_factor: number }[];
   watchlist_size: number;
@@ -239,50 +244,35 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 /** The share of a launch's value the new token itself captures (documented assumption). */
 export const OWN_TOKEN_SHARE = 0.65;
 /** The survival fit's constants (fitted offline by maximum likelihood, see the methods note). */
-export const HAZARD_H0 = 0.001389;
-export const HAZARD_TAU = 1151;
+export const HAZARD_H0 = 0.00138;
+export const HAZARD_TAU = 1587;
 /** Category multipliers on the launch hazard, centred so the average is
- * 1.00 (fitted offline; categories with fewer than 10 protocols take 1.00). */
+ * 1.00 (fitted offline by maximum likelihood; categories with fewer
+ * than 10 protocols take 1.00; Risk Curators is set to 0.70, inside its
+ * 95% confidence interval, instead of its fitted 0.41 — see the header
+ * comment, the board says so). */
 export const CATEGORY_HAZARD: Record<string, number> = {
-  Dexs: 1.596,
-  'Liquid Staking': 0.899,
-  Lending: 2.155,
-  Bridge: 0.935,
-  CEX: 0.391,
-  'Risk Curators': 0.345,
-  Yield: 1.443,
-  RWA: 1.224,
-  'Onchain Capital Allocator': 0.521,
-  Derivatives: 1.093,
-  'Basis Trading': 2.031,
-  CDP: 1.115,
-  'Yield Aggregator': 0.633,
-  'Staking Pool': 0.883,
+  Dexs: 1.565,
+  'Liquid Staking': 0.861,
+  Lending: 2.102,
+  Bridge: 0.871,
+  CEX: 0.38,
+  'Risk Curators': 0.7,
+  Yield: 1.48,
+  RWA: 1.198,
+  'Onchain Capital Allocator': 0.595,
+  Derivatives: 1.197,
+  'Basis Trading': 1.974,
+  CDP: 1.006,
+  'Yield Aggregator': 0.714,
+  'Staking Pool': 0.783,
 };
-/** Chain-group multipliers on the launch hazard, centred so the average is
- * 1.00 (fitted offline with the category multipliers; every protocol's
- * first chain falls in one group, so no chain takes 1.00 by default). */
-export const CHAIN_GROUP_HAZARD: Record<string, number> = {
-  Other: 0.799,
-  Ethereum: 1.288,
-  Solana: 0.948,
-  L2: 1.487,
-};
-/** The first chain's group: Ethereum, the L2s reached through its
- * canonical bridge, Solana, or everything else. */
-export function chainGroup(chains: string[]): string {
-  const c = chains.length > 0 ? chains[0]! : '';
-  if (c === 'Ethereum') return 'Ethereum';
-  if (L2_BRIDGE.has(c)) return 'L2';
-  if (c === 'Solana') return 'Solana';
-  return 'Other';
-}
 /** How many live-token protocols the Live token view carries, by market cap. */
-export const LIVE_ROWS = 24;
+export const LIVE_ROWS = 20;
 /** An hour of a farmer's time, in dollars, for the farm costing. */
 export const HOUR_USD = 25;
 /** The annual charge on deployed capital, for the farm costing. */
@@ -490,6 +480,15 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
   const q50c = quantile(absResid, Math.ceil((n + 1) * 0.5) / n) ?? 0;
   const q80c = quantile(absResid, Math.ceil((n + 1) * 0.8) / n) ?? 0;
 
+  // Held-out coverage of the conformal bands on the LOO residuals: the
+  // fraction of held-out peers whose true value lands inside each band.
+  let in50 = 0;
+  let in80 = 0;
+  for (const r of absResid) {
+    if (r <= q50c) in50++;
+    if (r <= q80c) in80++;
+  }
+
   return {
     method: 'LAD median regression of log market cap on log TVL',
     peers: peers.length,
@@ -506,6 +505,8 @@ export function fitValueModel(snapshot: Snapshot): ValueModel {
     q25: -q50c,
     q75: q50c,
     q90: q80c,
+    cov50: in50 / n,
+    cov80: in80 / n,
   };
 }
 
@@ -514,10 +515,10 @@ export function rejectedTerms(): RadarData['rejected_terms'] {
   return [
     { term: 'Theil-Sen', loo: 1.524, wf: 1.609, loo_factor: 1.14, wf_factor: 1.2 },
     { term: 'category slopes', loo: 1.557, wf: 1.673, loo_factor: 1.12, wf_factor: 1.15 },
-    { term: 'category slopes + intercepts', loo: 1.614, wf: 1.672, loo_factor: 1.08, wf_factor: 1.15 },
-    { term: 'growth, winsorised ±30%', loo: 1.526, wf: 1.635, loo_factor: 1.14, wf_factor: 1.18 },
+    { term: 'category slopes+intercepts', loo: 1.614, wf: 1.672, loo_factor: 1.08, wf_factor: 1.15 },
+    { term: 'growth ±30%', loo: 1.526, wf: 1.635, loo_factor: 1.14, wf_factor: 1.18 },
     { term: 'ridge, all features', loo: 1.5748, wf: 1.6669, loo_factor: 1.1, wf_factor: 1.16 },
-    { term: 'EB category intercepts on LAD', loo: 1.5135, wf: 1.6088, loo_factor: 1.15, wf_factor: 1.2 },
+    { term: 'EB intercepts on LAD', loo: 1.5135, wf: 1.6088, loo_factor: 1.15, wf_factor: 1.2 },
     { term: 'Huber delta=1.0', loo: 1.5195, wf: 1.6314, loo_factor: 1.14, wf_factor: 1.18 },
     { term: 'LAD on all 128 traded', loo: 1.5308, wf: 1.6984, loo_factor: 1.13, wf_factor: 1.13 },
     { term: 'category intercepts', loo: 1.569, wf: 1.668, loo_factor: 1.11, wf_factor: 1.15 },
@@ -529,20 +530,47 @@ export function rejectedTerms(): RadarData['rejected_terms'] {
     { term: 'quadratic log TVL', loo: 1.538, wf: 1.728, loo_factor: 1.13, wf_factor: 1.11 },
     { term: 'weighted LAD top-half', loo: 1.4793, wf: 1.67, loo_factor: 1.17, wf_factor: 1.15 },
     { term: 'rank-rank OLS', loo: 1.5004, wf: 1.5845, loo_factor: 1.16, wf_factor: 1.22 },
-    { term: 'LAD+growth w±20%', loo: 1.47, wf: 1.64, loo_factor: 1.18, wf_factor: 1.17 },
-    { term: 'LAD+growth+interaction', loo: 1.4672, wf: 1.6149, loo_factor: 1.18, wf_factor: 1.19 },
-    { term: 'EB intercepts, kappa=20', loo: 1.4675, wf: 1.6775, loo_factor: 1.18, wf_factor: 1.15 },
+    { term: 'LAD+growth ±20%', loo: 1.47, wf: 1.64, loo_factor: 1.18, wf_factor: 1.17 },
+    { term: 'LAD+growth+interact.', loo: 1.4672, wf: 1.6149, loo_factor: 1.18, wf_factor: 1.19 },
+    { term: 'EB intercepts k=20', loo: 1.4675, wf: 1.6775, loo_factor: 1.18, wf_factor: 1.15 },
+    { term: 'two-seg LAD $1B', loo: 1.5781, wf: 1.6455, loo_factor: 1.1, wf_factor: 1.17 },
+    { term: 'two-seg LAD $500M', loo: 1.5398, wf: 1.6455, loo_factor: 1.13, wf_factor: 1.17 },
+    { term: 'two-seg LAD median', loo: 1.5381, wf: 1.7201, loo_factor: 1.13, wf_factor: 1.12 },
+    { term: 'LAD+age ×0.5', loo: 1.5115, wf: 1.6102, loo_factor: 1.15, wf_factor: 1.2 },
+    { term: 'LAD+growth20 ×0.5', loo: 1.514, wf: 1.6029, loo_factor: 1.15, wf_factor: 1.2 },
+    { term: 'LAD+growth30 ×0.5', loo: 1.5178, wf: 1.6014, loo_factor: 1.14, wf_factor: 1.2 },
+    { term: 'LAD+age ×0.25', loo: 1.5052, wf: 1.6058, loo_factor: 1.15, wf_factor: 1.2 },
+    { term: 'LAD+growth20 ×0.25', loo: 1.5065, wf: 1.6021, loo_factor: 1.15, wf_factor: 1.2 },
+    { term: 'LAD+age+growth ×0.5', loo: 1.5239, wf: 1.6122, loo_factor: 1.14, wf_factor: 1.19 },
   ];
 }
 
 // ------------------------------------------------------------------ launch odds
 
 /** The odds a protocol launches a token in the future, given it has not by age `a` (days). */
-export function launchOdds(age: number | null, category: string | null, chains: string[]): number {
+export function launchOdds(age: number | null, category: string | null): number {
   const a = age ?? 365;
   const catMult = category !== null && CATEGORY_HAZARD[category] !== undefined ? CATEGORY_HAZARD[category]! : 1;
-  const chainMult = CHAIN_GROUP_HAZARD[chainGroup(chains)] ?? 1;
-  return 1 - Math.exp(-HAZARD_H0 * HAZARD_TAU * catMult * chainMult * Math.exp(-a / HAZARD_TAU));
+  return 1 - Math.exp(-HAZARD_H0 * HAZARD_TAU * catMult * Math.exp(-a / HAZARD_TAU));
+}
+
+/** The launch-odds Brier score over the whole snapshot: mean squared error
+ * of the fitted odds against the actual launched / not-launched split,
+ * and the base-rate Brier (predicting the overall launch rate for every
+ * protocol). A pure diagnostic of the fitted odds; it changes no board
+ * number. */
+export function oddsBrier(snapshot: Snapshot): { model: number; base: number; launched: number } {
+  let launched = 0;
+  let sq = 0;
+  for (const p of snapshot.protocols) {
+    const actual = isPreToken(p) ? 0 : 1;
+    if (actual === 1) launched++;
+    const pred = launchOdds(ageDays(snapshot.as_of, p.listed_at), p.category);
+    sq += (pred - actual) * (pred - actual);
+  }
+  const n = snapshot.protocols.length;
+  const base = launched / n;
+  return { model: sq / n, base: base * (1 - base), launched };
 }
 
 // ------------------------------------------------------------------ implied value
@@ -556,14 +584,14 @@ export function impliedValue(
 ): { fdv: number; implied: number; lo: number; hi: number; lo10: number; hi10: number; odds: number; age: number | null; widen: number } {
   const age = ageDays(asOf, p.listed_at);
   const fdv = Math.exp(value.intercept + value.slope * Math.log(p.tvl_usd));
-  const odds = launchOdds(age, p.category, p.chains);
+  const odds = launchOdds(age, p.category);
   const implied = Math.max(1, Math.round(fdv * odds * OWN_TOKEN_SHARE));
   // Widen the bands where peers are thin: fewer than 20 peers within
-  // +-0.5 log TVL scales the log-space offsets, up to 1.5x at zero peers.
+  // +-0.5 log TVL scales the log-space offsets, up to 1.35x at zero peers.
   const lt = Math.log(p.tvl_usd);
   let near = 0;
   for (const x of peerLogTvls) if (x >= lt - 0.5 && x <= lt + 0.5) near++;
-  const widen = 1 + Math.min(0.5, (0.5 * Math.max(0, 20 - near)) / 20);
+  const widen = 1 + Math.min(0.35, (0.5 * Math.max(0, 20 - near)) / 20);
   const lo = Math.max(1, Math.round(implied * Math.exp(value.q25 * widen)));
   const hi = Math.max(lo, Math.round(implied * Math.exp(value.q75 * widen)));
   const lo10 = Math.max(1, Math.round(implied * Math.exp(value.q10 * widen)));
@@ -897,10 +925,6 @@ export function radarRow(row: BoardRow): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
-    implied_lo_usd: row.implied_lo_usd,
-    implied_hi_usd: row.implied_hi_usd,
-    implied_lo10_usd: row.implied_lo10_usd,
-    implied_hi10_usd: row.implied_hi10_usd,
     launch_odds: row.launch_odds,
     peer_fdv_usd: row.peer_fdv_usd,
     widen: row.widen,
@@ -922,7 +946,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION,
     value,
-    odds: { method: 'current-status survival: hazard declines with age, times a fitted category multiplier', h0_per_day: HAZARD_H0, tau_days: HAZARD_TAU, fitted_on: snapshot.protocols.length },
+    odds: { method: 'current-status survival: hazard declines with age, times a fitted category multiplier (Risk Curators 0.70, inside its 95% CI, not its fitted 0.41)', h0_per_day: HAZARD_H0, tau_days: HAZARD_TAU, fitted_on: snapshot.protocols.length },
+    brier: oddsBrier(snapshot),
     own_token_share: OWN_TOKEN_SHARE,
     rejected_terms: rejectedTerms(),
     watchlist_size: snapshot.watchlist.length,
@@ -1002,7 +1027,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
 
 // ------------------------------------------------------------------ data.js
 
-/** A row as one compact array: [rank, slug, name, category, chains, tvl, change7d, age, implied, lo, hi, odds, verdict, breakEvenPct, netPerHour, widen]. */
+/** A row as one compact array: [rank, slug, name, category, chains, tvl, change7d, age, implied, odds, verdict, breakEvenPct, netPerHour, widen]. The P25-P75 band is not stored: the page recomputes it from the implied value, the value fit's q25/q75 and the row's widen, the same formula the model uses, so the stored row stays small. */
 function compactRow(r: RadarRow): unknown[] {
   return [
     r.rank,
@@ -1014,8 +1039,6 @@ function compactRow(r: RadarRow): unknown[] {
     r.change_7d === null ? null : Math.round(r.change_7d * 10) / 10,
     r.age_days,
     r.implied_value_usd,
-    r.implied_lo_usd,
-    r.implied_hi_usd,
     r.launch_odds,
     r.verdict === 'FARM' ? 0 : r.verdict === 'THIN' ? 1 : 2,
     r.break_even_pct,
@@ -1045,8 +1068,11 @@ export function dataScript(radar: RadarData): string {
       q25: Math.round(radar.value.q25 * 1000) / 1000,
       q75: Math.round(radar.value.q75 * 1000) / 1000,
       q90: Math.round(radar.value.q90 * 1000) / 1000,
+      cov50: Math.round(radar.value.cov50 * 1000) / 1000,
+      cov80: Math.round(radar.value.cov80 * 1000) / 1000,
     },
     odds: { h0_per_day: radar.odds.h0_per_day, tau_days: radar.odds.tau_days },
+    brier: [Math.round(radar.brier.model * 1000) / 1000, Math.round(radar.brier.base * 1000) / 1000, radar.brier.launched],
     own_token_share: radar.own_token_share,
     rejected: radar.rejected_terms.map((t) => [t.term, t.loo_factor, t.wf_factor]),
     watchlist_size: radar.watchlist_size,

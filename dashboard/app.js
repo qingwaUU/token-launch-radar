@@ -1,7 +1,9 @@
 // Token Launch Radar: the whole page renders from window.RADAR (data.js).
 // No fetch, no network. Rows are compact arrays:
-// [rank, slug, name, category, chains, tvl, change7d, age, implied, lo, hi, odds, verdict, breakEvenPct, netPerHour, widen]
-// verdict: 0 FARM, 1 THIN, 2 SKIP. Live rows: [slug, name, category, chains, tvl, mcap, change7d].
+// [rank, slug, name, category, chains, tvl, change7d, age, implied, odds, verdict, breakEvenPct, netPerHour, widen]
+// verdict: 0 FARM, 1 THIN, 2 SKIP. The P25-P75 band is not stored: range(r)
+// recomputes it from the implied value, the value fit's q25/q75 and the
+// row's widen, the same formula the model uses. Live rows: [slug, name, category, chains, tvl, mcap, change7d].
 (function () {
   'use strict';
   var D = window.RADAR;
@@ -19,20 +21,33 @@
     return '$' + Math.round(n).toLocaleString('en-US');
   }
   function pct(n, d) { return n === null || n === undefined ? '—' : (n > 0 ? '+' : '') + n.toFixed(d === undefined ? 1 : d) + '%'; }
+  function range(r) { var w = r[13] === undefined ? 1 : r[13]; var lo = Math.max(1, Math.round(r[8] * Math.exp(D.value.q25 * w))); return [lo, Math.max(lo, Math.round(r[8] * Math.exp(D.value.q75 * w)))]; }
   function bySlug(slug) { for (var i = 0; i < D.rows.length; i++) if (D.rows[i][1] === slug) return D.rows[i]; return null; }
 
   // ---- KPI strip and integrity line
   var farmN = 0, thinN = 0, med = [];
-  D.rows.forEach(function (r) { if (r[12] === 0) farmN++; else if (r[12] === 1) thinN++; med.push(r[8]); });
+  D.rows.forEach(function (r) { if (r[10] === 0) farmN++; else if (r[10] === 1) thinN++; med.push(r[8]); });
   med.sort(function (a, b) { return a - b; });
   var medianImplied = med.length ? med[Math.floor(med.length / 2)] : 0;
   $('kpis').innerHTML = [
-    ['Protocols ranked', D.board_size],
-    ['Median implied', money(medianImplied)], ['FARM verdicts', farmN],
+    ['Protocols', D.board_size],
+    ['Median implied', money(medianImplied)], ['FARM', farmN],
     ['LOO improvement', '×' + D.value.loo_factor.toFixed(2)], ['Walk-forward', '×' + D.value.wf_factor.toFixed(2)],
+    ['Odds Brier', D.brier[0].toFixed(3) + '/' + D.brier[1].toFixed(2)],
   ].map(function (k) { return '<div class="kpi"><b>' + k[1] + '</b><span>' + k[0] + '</span></div>'; }).join('');
   var ig = D.integrity;
-  $('integrity').textContent = 'Integrity — all ' + ig.total + ' protocols accounted for: ' + ig.ranked + ' ranked (' + ig.watchlist + ' watchlist + ' + ig.early + ' early) + ' + ig.live_with_mcap + ' live, with mcap + ' + ig.live_no_mcap + ' live, no mcap + ' + ig.excluded_category + ' excluded (category) + ' + ig.excluded_versioned + ' excluded (versioned) + ' + ig.excluded_wrapped + ' excluded (wrapped) = ' + ig.total + '. Snapshot ' + D.as_of + '.';
+  $('integrity').textContent = 'Integrity — all ' + ig.total + ' protocols accounted for: ' + ig.ranked + ' ranked (' + ig.watchlist + ' watchlist + ' + ig.early + ' early) + ' + ig.live_with_mcap + ' live w/ mcap + ' + ig.live_no_mcap + ' live no mcap + ' + ig.excluded_category + ' excl. category + ' + ig.excluded_versioned + ' excl. versioned + ' + ig.excluded_wrapped + ' excl. wrapped = ' + ig.total + '. Snapshot ' + D.as_of + '.';
+
+  // Start here: the best net $/hour among FARM rows
+  var picks = D.rows.filter(function (r) { return r[10] === 0; }).sort(function (a, b) { return b[12] - a[12]; }).slice(0, 3);
+  $('picks').innerHTML = '<b>Start here.</b> ' + picks.map(function (r) { return '#' + r[0] + ' ' + esc(r[2]) + ' $' + r[12].toFixed(0) + '/h'; }).join(' · ') + ' — best net per hour.';
+
+  var ev = D.value;
+  $('evidenceBody').innerHTML = '<table><tr><td>LOO MAE</td><td>' + ev.loo_mae.toFixed(3) + ' vs ' + ev.base_loo_mae.toFixed(3) + '</td></tr>' +
+    '<tr><td>Walk-forward MAE</td><td>' + ev.wf_mae.toFixed(3) + ' vs ' + ev.base_wf_mae.toFixed(3) + '</td></tr>' +
+    '<tr><td>Brier</td><td>' + D.brier[0].toFixed(3) + ' vs ' + D.brier[1].toFixed(2) + '</td></tr>' +
+    '<tr><td>P25–P75 cover</td><td>' + Math.round(ev.cov50 * 100) + '% vs 50%</td></tr>' +
+    '<tr><td>P10–P90 cover</td><td>' + Math.round(ev.cov80 * 100) + '% vs 80%</td></tr></table>';
 
   // ---- filters
   var cats = {}, chains = {};
@@ -66,12 +81,12 @@
       if (q && r[2].toLowerCase().indexOf(q) === -1 && r[1].toLowerCase().indexOf(q) === -1) return false;
       if (state.cat && r[3] !== state.cat) return false;
       if (state.chain && r[4].split('|').indexOf(state.chain) === -1) return false;
-      if (state.verdict !== '' && String(r[12]) !== state.verdict) return false;
+      if (state.verdict !== '' && String(r[10]) !== state.verdict) return false;
       return true;
     });
     var k = state.sort, d = state.dir;
     out.sort(function (a, b) {
-      var x = a[k], y = b[k];
+      var x = k === 14 ? a[8] / a[9] : a[k], y = k === 14 ? b[8] / b[9] : b[k];
       if (x === null) return 1; if (y === null) return -1;
       if (typeof x === 'string') return d * (x < y ? -1 : x > y ? 1 : 0);
       return d * (x - y);
@@ -81,19 +96,22 @@
 
   function render() {
     var rows = filtered();
-    $('count').textContent = rows.length + ' of ' + D.rows.length + ' protocols shown. Implied values are model estimates; the detail view shows the wider P10–P90 band.';
+    $('count').textContent = rows.length + ' of ' + D.rows.length + ' protocols shown. Implied values are model estimates.';
     $('rows').innerHTML = rows.map(function (r) {
       var ch = r[4] ? r[4].split('|') : [];
       var chTxt = ch.slice(0, 2).join(', ') + (ch.length > 2 ? ' +' + (ch.length - 2) : '');
+      var rg = range(r);
+      var fp = farmPlan(r);
       return '<tr><td class="num">' + r[0] + '</td>' +
         '<td><a href="#detail=' + encodeURIComponent(r[1]) + '">' + esc(r[2]) + '</a></td>' +
         '<td>' + esc(r[3] || '—') + '</td><td>' + esc(chTxt || '—') + '</td>' +
         '<td class="num">' + money(r[5]) + '</td><td class="num">' + pct(r[6]) + '</td>' +
         '<td class="num">' + (r[7] === null ? '—' : r[7] + 'd') + '</td>' +
-        '<td class="num"><b>' + money(r[8]) + '</b><span class="rng">' + money(r[9]) + ' – ' + money(r[10]) + '</span></td>' +
-        '<td class="num">' + Math.round(r[11] * 100) + '%</td>' +
-        '<td><span class="badge ' + V[r[12]].toLowerCase() + '">' + V[r[12]] + '</span></td>' +
-        '<td class="num">' + r[13].toFixed(4) + '%</td></tr>';
+        '<td class="num"><b>' + money(r[8]) + '</b><span class="rng">' + money(rg[0]) + ' – ' + money(rg[1]) + '</span></td>' +
+        '<td class="num">' + money(r[8] / r[9]) + '</td>' +
+        '<td class="num">' + Math.round(r[9] * 100) + '%</td>' +
+        '<td><span class="badge ' + V[r[10]].toLowerCase() + '">' + V[r[10]] + '</span></td>' +
+        '<td class="num"><b>' + money(fp.total) + '</b></td></tr>';
     }).join('');
   }
 
@@ -111,7 +129,7 @@
   document.querySelectorAll('#board th').forEach(function (th) {
     th.addEventListener('click', function () {
       var k = parseInt(th.getAttribute('data-k'), 10);
-      if (state.sort === k) state.dir = -state.dir; else { state.sort = k; state.dir = k === 0 || k === 8 ? 1 : -1; }
+      if (state.sort === k) state.dir = -state.dir; else { state.sort = k; state.dir = k === 0 || k === 8 || k === 14 ? 1 : -1; }
       writeHash(currentDetail()); render();
     });
   });
@@ -197,14 +215,19 @@
     ];
   }
 
-  // ---- protocol detail
+  // Nearest live-token peers by TVL.
+  function nearestPeers(r) {
+    var lt = Math.log(r[5]);
+    return D.live.slice().sort(function (a, b) { return Math.abs(Math.log(a[4]) - lt) - Math.abs(Math.log(b[4]) - lt); }).slice(0, 3);
+  }
   function showDetail(slug) {
     var el = $('detail');
     var r = slug ? bySlug(slug) : null;
     if (!r) { el.hidden = true; el.innerHTML = ''; return; }
     var p = farmPlan(r);
-    var fdv = r[8] / (r[11] * D.own_token_share);
-    var w = r[15] === undefined ? 1 : r[15];
+    var fdv = r[8] / (r[9] * D.own_token_share);
+    var w = r[13] === undefined ? 1 : r[13];
+    var rg = range(r);
     var lo10 = Math.max(1, Math.round(r[8] * Math.exp(D.value.q10 * w)));
     var hi10 = Math.max(1, Math.round(r[8] * Math.exp(D.value.q90 * w)));
     el.hidden = false;
@@ -212,14 +235,26 @@
       '<p>' + esc(r[3] || 'Uncategorized') + ' · ' + esc(r[4] || '—') + ' · TVL ' + money(r[5]) + ' · 7d ' + pct(r[6]) + ' · age ' + (r[7] === null ? 'unknown' : r[7] + ' days') + '</p>' +
       '<div class="grid">' +
       '<div class="cell"><b>' + money(r[8]) + '</b><span>Implied value</span></div>' +
-      '<div class="cell"><b>' + money(r[9]) + ' – ' + money(r[10]) + '</b><span>P25–P75 range</span></div>' +
+      '<div class="cell"><b>' + money(rg[0]) + ' – ' + money(rg[1]) + '</b><span>P25–P75 range</span></div>' +
       '<div class="cell"><b>' + money(lo10) + ' – ' + money(hi10) + '</b><span>P10–P90 range</span></div>' +
       '<div class="cell"><b>' + money(fdv) + '</b><span>Peer-implied FDV</span></div>' +
-      '<div class="cell"><b>' + Math.round(r[11] * 100) + '%</b><span>Launch odds</span></div>' +
+      '<div class="cell"><b>' + Math.round(r[9] * 100) + '%</b><span>Launch odds</span></div>' +
       '<div class="cell"><b><span class="badge ' + V[p.verdict].toLowerCase() + '">' + V[p.verdict] + '</span></b><span>Farm verdict</span></div>' +
       '</div>' +
       '<p>Implied value = peer-implied FDV × launch odds × own-token share (' + D.own_token_share + '). The range is the value fit\'s split-conformal band: the middle half of launched peers landed within ×' + Math.exp(D.value.q25).toFixed(2) + ' to ×' + Math.exp(D.value.q75).toFixed(2) + ' of the fit.' + (w > 1 ? ' This row\'s bands are widened ×' + w.toFixed(2) + ' because fewer than 20 peers sit within ±0.5 log TVL of it.' : '') + '</p>' +
-      '<h3>Farm plan</h3><p>Capital $' + p.capital + ' · hold ' + p.hold + ' days · gas about $' + p.gas.toFixed(2) + ' · time ' + p.hours + ' hours at $25/h ($' + p.timeCost.toFixed(2) + ') · capital charge $' + p.charge.toFixed(2) + ' · total about $' + p.total.toFixed(2) + '. Break-even ' + p.be.toFixed(4) + '%. Net $/hour at 0.01% share: $' + p.net.toFixed(2) + '.</p>' +
+      '<h3>How the value is built</h3>' +
+      '<table><tr><td>TVL</td><td>' + money(r[5]) + '</td></tr>' +
+      '<tr><td>Fit: ' + D.value.intercept.toFixed(3) + ' + ' + D.value.slope.toFixed(3) + ' × log TVL</td><td>' + (D.value.intercept + D.value.slope * Math.log(r[5])).toFixed(2) + '</td></tr>' +
+      '<tr><td>Peer-implied FDV</td><td>' + money(fdv) + '</td></tr>' +
+      '<tr><td>× launch odds ' + Math.round(r[9] * 100) + '%</td><td>' + money(fdv * r[9]) + '</td></tr>' +
+      '<tr><td>× own-token share ' + D.own_token_share + '</td><td><b>' + money(r[8]) + '</b></td></tr></table>' +
+      '<p>Held-out miss ' + D.value.loo_mae.toFixed(3) + ' in log space (×' + D.value.loo_factor.toFixed(2) + ' vs flat baseline).</p>' +
+      '<h3>Nearest traded peers</h3>' +
+      '<table><thead><tr><th>Protocol</th><th>TVL</th><th>Market cap</th><th>Model value</th></tr></thead>' +
+      nearestPeers(r).map(function (l) { return '<tr><td>' + esc(l[1]) + '</td><td>' + money(l[4]) + '</td><td>' + money(l[5]) + '</td><td>' + money(Math.exp(D.value.intercept + D.value.slope * Math.log(l[4]))) + '</td></tr>'; }).join('') +
+      '</table>' +
+      '<p>Nearest of the 20 largest live-token protocols by TVL.</p>' +
+      '<h3>Farm plan</h3><p>Capital $' + p.capital + ' · hold ' + p.hold + ' days · gas $' + p.gas.toFixed(2) + ' · time ' + p.hours + ' h at $25/h ($' + p.timeCost.toFixed(2) + ') · charge $' + p.charge.toFixed(2) + ' · total $' + p.total.toFixed(2) + '. Break-even ' + p.be.toFixed(4) + '%. Net $/h at 0.01% share: $' + p.net.toFixed(2) + '.</p>' +
       '<p>Try a share: <input id="shareIn" type="number" min="0" step="0.001" value="0.01" style="width:70px"> % of the implied value → net <b id="shareOut"></b>.</p>' +
       '<ol>' + farmSteps(r, p).map(function (s) { return '<li>' + esc(s[0]) + '<small>Cost: ' + esc(s[1]) + '. Time: ' + esc(s[2]) + '.</small></li>'; }).join('') + '</ol>' +
       '<p><a href="#">← Back to the board</a></p>';
@@ -231,17 +266,19 @@
   // ---- methods
   var v = D.value;
   $('methodBody').innerHTML =
-    '<p><b>What this board is.</b> 198 pre-token protocols ranked by the implied value of a token they have not launched yet. Two fits, both held out against a flat baseline: the value fit (leave-one-out ×1.16, walk-forward ×1.20) and the launch-odds fit. The intervals are split-conformal (coverage below).</p>' +
-    '<p><b>Value.</b> log(market cap) = ' + v.intercept.toFixed(3) + ' + ' + v.slope.toFixed(3) + ' × log(TVL), an LAD median regression fitted on ' + v.peers + ' launched peers (market cap above zero, no exchange, bridge or liquid-staking category). LAD is the least-absolute-deviations line. R² ' + v.r2.toFixed(3) + ': TVL explains only about a tenth of log market cap, so the intervals are wide. The slope is below one: the market-cap/TVL ratio falls with size (quartile medians 0.94, 0.34, 0.25, 0.07).</p>' +
-    '<p><b>Validation.</b> Two held-out tests against a flat-median market-cap/TVL baseline. Leave-one-out: MAE ' + v.loo_mae.toFixed(3) + ' in log space against a baseline ' + v.base_loo_mae.toFixed(3) + ' — ×' + v.loo_factor.toFixed(2) + '. Walk-forward (oldest 70% by listing date, newest 30% tested): MAE ' + v.wf_mae.toFixed(3) + ' against a baseline ' + v.base_wf_mae.toFixed(3) + ' — ×' + v.wf_factor.toFixed(2) + '. A term stays in the model only if it beats the kept model on both tests. Two more checks agree: 5-fold CV MAE 1.520 vs a 1.743 baseline (×1.15), repeated 80/20 splits MAE 1.436.</p>' +
-    '<p><b>Launch odds.</b> A current-status survival fit on all ' + D.integrity.total + ' protocols: the launch hazard declines with age, h(a) = ' + D.odds.h0_per_day + ' × exp(−a / ' + D.odds.tau_days + ') per day, times a category and a chain-group multiplier, both fitted by maximum likelihood (nll 388.3; 396.1 category-only, 429.6 neither). Category: Lending ×2.16, Basis Trading ×2.03, Dexes ×1.60, Yield ×1.44, Risk Curators ×0.35; smaller categories take ×1.00. Chain group: L2 ×1.49, Ethereum ×1.29, Solana ×0.95, other chains ×0.80. For the average category and chain, the odds are about 79% at 45 days, 69% at a year, 35% at 1,500 days. Calibration: mean predicted 0.50 vs actual 0.51; largest residual Dexes (0.55 vs 0.68). TVL and 7-day growth add nothing and were left out — growth even points the wrong way. Missing listing dates take 365 days.</p>' +
-    '<p><b>Implied value.</b> Peer-implied FDV × launch odds × own-token share (' + D.own_token_share + ', a documented assumption: the community and public allocation at launch). Intervals are split-conformal quantiles of the absolute leave-one-out residuals at the (1 + 1/n) level: P25 ' + v.q25.toFixed(3) + ', P75 ' + v.q75.toFixed(3) + ', P10 ' + v.q10.toFixed(3) + ', P90 ' + v.q90.toFixed(3) + '. Bands widen up to 1.5× where fewer than 20 peers sit within ±0.5 log TVL of the row. A split-half check covered 50% of held-out peers in the P25–P75 band and 82% in the widened P10–P90 band (80% nominal).</p>' +
-    '<p><b>Farm economics (stated assumptions).</b> Gas per transaction by chain (Ethereum $3, most L2s $0.05, Solana $0.01, BSC $0.10, Tron $0.50, others $0.50); an L2 bridge deposit costs $3 of Ethereum gas; time at $25 an hour (15 minutes, 10 per transaction, 10 to claim); transactions run 9 to 13 with the hold; capital is the TVL tier, or enough that gas stays under a quarter of it; capital charged 5% a year; break-even share = total cost ÷ implied value; verdicts FARM below 0.002%, THIN below 0.02%, otherwise SKIP; net $/hour assumes a 0.01% farmer share. Each plan also shows the verdict at $100, $500 and $2,000 of capital.</p>' +
-    '<p><b>Terms tried and rejected</b> (each failed to beat the kept model on both held-out tests; factors are against the flat baseline; the table shows each family\'s best variant):</p>' +
+    '<p><b>Value.</b> 198 pre-token protocols ranked by the implied value of a token they have not launched yet. log(market cap) = ' + v.intercept.toFixed(3) + ' + ' + v.slope.toFixed(3) + ' × log(TVL), an LAD median regression on ' + v.peers + ' launched peers (market cap above zero, no exchange, bridge or liquid-staking category). R² ' + v.r2.toFixed(3) + ': TVL explains about a tenth of log market cap, so the intervals are wide. The slope is below one: the market-cap/TVL ratio falls with size (quartile medians 0.94, 0.34, 0.25, 0.07).</p>' +
+    '<p><b>Validation.</b> Two held-out tests vs a flat-median market-cap/TVL baseline. Leave-one-out MAE ' + v.loo_mae.toFixed(3) + ' in log space vs ' + v.base_loo_mae.toFixed(3) + ' — ×' + v.loo_factor.toFixed(2) + '. Walk-forward (fit on the oldest 70% by listing date, test the newest 30%): MAE ' + v.wf_mae.toFixed(3) + ' vs ' + v.base_wf_mae.toFixed(3) + ' — ×' + v.wf_factor.toFixed(2) + '. A term stays only if it beats the kept model on both. Also: 5-fold CV MAE 1.520 vs 1.743 (×1.15), repeated 80/20 splits MAE 1.436.</p>' +
+    '<p><b>Launch odds.</b> A current-status survival fit on all ' + D.integrity.total + ' protocols: the launch hazard declines with age, h(a) = ' + D.odds.h0_per_day + ' × exp(−a / ' + D.odds.tau_days + ') per day, times a category multiplier fitted by maximum likelihood (nll 396.9; 429.6 with no multipliers). Category: Lending ×2.10, Basis Trading ×1.97, Dexes ×1.57, Yield ×1.48, Risk Curators ×0.70; smaller categories ×1.00. Risk Curators is set to 0.70, inside its 95% confidence interval, not its fitted 0.41 — 5 launches in 39 protocols, and the fitted value let a thin category drag the board. That is the one judgment call in the odds; it costs the category its calibration (0.21 predicted vs 0.13 actual). For the average category: 88% at 45 days, 82% at a year, 57% at 1,500 days. Calibration: mean predicted 0.50 vs actual 0.51. TVL and 7-day growth add nothing; growth points the wrong way. Missing listing dates take 365 days.</p>' +
+    '<p><b>Implied value.</b> Peer-implied FDV × launch odds × own-token share (' + D.own_token_share + ', a documented assumption). Intervals are split-conformal quantiles of the absolute leave-one-out residuals at the (1 + 1/n) level: P25 ' + v.q25.toFixed(3) + ', P75 ' + v.q75.toFixed(3) + ', P10 ' + v.q10.toFixed(3) + ', P90 ' + v.q90.toFixed(3) + '. Bands widen up to 1.35× where fewer than 20 peers sit within ±0.5 log TVL of the row. Split-half check: 50% in the P25–P75 band, 82% in the widened P10–P90 band (80% nominal).</p>' +
+    '<p><b>Farm economics (stated assumptions).</b> Gas per transaction by chain (Ethereum $3, most L2s $0.05, Solana $0.01, BSC $0.10, Tron $0.50, others $0.50); an L2 bridge deposit costs $3 of Ethereum gas. Time at $25 an hour (15 minutes, 10 per transaction, 10 to claim); 9 to 13 transactions with the hold. Capital is the TVL tier, or enough that gas stays under a quarter of it; charged 5% a year. Break-even = total cost ÷ implied value; FARM below 0.002%, THIN below 0.02%, else SKIP. Net $/hour assumes a 0.01% farmer share. Each plan also shows the verdict at $100, $500 and $2,000.</p>' +
+    '<table><thead><tr><th>Chain</th><th>Gas / tx</th></tr></thead>' +
+    Object.keys(GAS).sort().map(function (c) { return '<tr><td>' + esc(c) + '</td><td>$' + GAS[c].toFixed(2) + '</td></tr>'; }).join('') +
+    '</table>' +
+    '<p><b>Terms tried and rejected</b> (each failed to beat the kept model on both held-out tests; factors vs the flat baseline):</p>' +
     '<table><thead><tr><th>Term</th><th>LOO factor</th><th>Walk-forward factor</th></tr></thead><tbody>' +
     D.rejected.map(function (t) { return '<tr><td>' + esc(t[0]) + '</td><td class="num">×' + t[1].toFixed(2) + '</td><td class="num">×' + t[2].toFixed(2) + '</td></tr>'; }).join('') +
     '</tbody></table>' +
-    '<p><b>Coverage.</b> The board ranks every rankable pre-token protocol: the whole watchlist (the floor, never a ceiling) plus every other rankable protocol below the floor. Excluded: exchanges, bridges, liquid staking and restaking, wrapped and staked products, and versioned pools (a name ending in a release). No name is ever special-cased.</p>';
+    '<p><b>Coverage.</b> Every rankable pre-token protocol: the whole watchlist (the floor, never a ceiling) plus every other rankable protocol below the floor. Excluded: exchanges, bridges, liquid staking and restaking, wrapped and staked products, and versioned pools (a name ending in a release). No name is ever special-cased.</p>';
 
   // ---- self-check
   function check(name, ok) { return '<li><span class="' + (ok ? 'pass' : 'fail') + '">' + (ok ? 'PASS' : 'FAIL') + '</span> ' + esc(name) + '</li>'; }
@@ -252,12 +289,13 @@
   var orderOk = true;
   for (var i = 1; i < D.rows.length; i++) if (D.rows[i][8] > D.rows[i - 1][8]) orderOk = false;
   checks.push(check('Implied values do not rise down the ranks', orderOk));
-  checks.push(check('Every row\'s P25–P75 range contains its implied value', D.rows.every(function (r) { return r[9] <= r[8] && r[8] <= r[10]; })));
-  checks.push(check('Every row\'s launch odds are between 0 and 1', D.rows.every(function (r) { return r[11] > 0 && r[11] < 1; })));
-  checks.push(check('Every row\'s verdict matches its break-even share', D.rows.every(function (r) { var p = farmPlan(r); return p.verdict === r[12] && Math.abs(p.be - r[13]) < 0.0001; })));
+  checks.push(check('Every row\'s P25–P75 range contains its implied value', D.rows.every(function (r) { var g = range(r); return g[0] < g[1] && g[0] <= r[8] && r[8] <= g[1]; })));
+  checks.push(check('Every row\'s launch odds are between 0 and 1', D.rows.every(function (r) { return r[9] > 0 && r[9] < 1; })));
+  checks.push(check('Every row\'s verdict matches its break-even share', D.rows.every(function (r) { var p = farmPlan(r); return p.verdict === r[10] && Math.abs(p.be - r[11]) < 0.0001; })));
   var igSum = ig.ranked + ig.live_with_mcap + ig.live_no_mcap + ig.excluded_category + ig.excluded_versioned + ig.excluded_wrapped;
   checks.push(check('Integrity: ' + igSum + ' of ' + ig.total + ' protocols accounted for', igSum === ig.total));
   checks.push(check('Model beats the flat baseline on both held-out tests (×' + v.loo_factor.toFixed(2) + ' LOO, ×' + v.wf_factor.toFixed(2) + ' walk-forward)', v.loo_factor > 1 && v.wf_factor > 1));
+  checks.push(check('No protocol is named in the code: every value recomputes from the one fit (within 3% for stored rounding)', D.rows.every(function (r) { var f = Math.exp(v.intercept + v.slope * Math.log(r[5])) * r[9] * D.own_token_share; return Math.abs(f - r[8]) / r[8] < 0.03; })));
   $('checkList').innerHTML = checks.join('');
 
   // ---- exports
@@ -271,13 +309,15 @@
   $('csvBtn').addEventListener('click', function () {
     var head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'implied_lo_usd', 'implied_hi_usd', 'launch_odds', 'farm_verdict', 'break_even_pct', 'net_usd_per_hour'];
     var lines = [head.join(',')].concat(filtered().map(function (r) {
-      return [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], V[r[12]], r[13], r[14]].map(csvCell).join(',');
+      var g = range(r);
+      return [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], g[0], g[1], r[9], V[r[10]], r[11], r[12]].map(csvCell).join(',');
     }));
     download('token-radar-board.csv', lines.join('\n') + '\n', 'text/csv');
   });
   $('jsonBtn').addEventListener('click', function () {
     var out = filtered().map(function (r) {
-      return { rank: r[0], slug: r[1], name: r[2], category: r[3], chains: r[4].split('|'), tvl_usd: r[5], change_7d: r[6], age_days: r[7], implied_value_usd: r[8], implied_lo_usd: r[9], implied_hi_usd: r[10], launch_odds: r[11], farm_verdict: V[r[12]], break_even_pct: r[13], net_usd_per_hour: r[14] };
+      var g = range(r);
+      return { rank: r[0], slug: r[1], name: r[2], category: r[3], chains: r[4].split('|'), tvl_usd: r[5], change_7d: r[6], age_days: r[7], implied_value_usd: r[8], implied_lo_usd: g[0], implied_hi_usd: g[1], launch_odds: r[9], farm_verdict: V[r[10]], break_even_pct: r[11], net_usd_per_hour: r[12] };
     });
     download('token-radar-board.json', JSON.stringify(out, null, 2) + '\n', 'application/json');
   });

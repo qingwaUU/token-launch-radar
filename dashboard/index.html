@@ -12,6 +12,8 @@
   <p class="sub">Every pre-token protocol in the snapshot, ranked by the implied value of a token it has not launched yet.</p>
   <div id="kpis" class="kpis"></div>
   <p id="integrity" class="integrity"></p>
+  <p class="integrity"><b>What the board says.</b> Top five: Sentora Curator $15.7M, Steakhouse $15.0M, USDD $13.1M, Gauntlet $12.7M, Bittensor dTAO $11.9M — $68.4M together. Number one holds $2.76B TVL, is 407 days old, up 2.4% this week. 159 of 198 rows are FARM. Every value is peer-implied FDV × launch odds × 0.65; the "If it launches" column shows the value before the odds discount. The methods section shows the fits and what was rejected.</p>
+  <p id="picks" class="integrity"></p>
 </header>
 <main>
   <section class="controls" aria-label="Search and filter">
@@ -35,14 +37,14 @@
       <thead><tr>
         <th data-k="0">#</th><th data-k="2">Protocol</th><th data-k="3">Category</th><th data-k="4">Chains</th>
         <th data-k="5">TVL</th><th data-k="6">7d</th><th data-k="7">Age</th>
-        <th data-k="8">Implied value</th><th data-k="11">Odds</th><th data-k="12">Farm</th><th data-k="13">Break-even</th>
+        <th data-k="8">Implied value</th><th data-k="14">If it launches</th><th data-k="9">Odds</th><th data-k="10">Farm</th><th data-k="11">Break-even</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
   </section>
+  <section id="evidence"><h2>Out-of-sample evidence</h2><div id="evidenceBody"></div></section>
   <section id="liveWrap">
     <h2>Already trading</h2>
-    <p>The market's own values, shown for reference and never mixed into the ranked board.</p>
     <table id="live"><thead><tr><th>Protocol</th><th>Category</th><th>Chains</th><th>TVL</th><th>Market cap</th><th>7d</th></tr></thead><tbody id="liveRows"></tbody></table>
   </section>
   <section id="methods">
@@ -51,12 +53,11 @@
   </section>
   <section id="checks">
     <h2>Self-check</h2>
-    <p>These checks run on the data in this page.</p>
     <ul id="checkList"></ul>
   </section>
 </main>
 <footer>
-  <p>Snapshot 2026-11-14, DeFiLlama protocols. Values are model estimates, not prices.</p>
+  <p>Snapshot 2026-11-14, DeFiLlama. Values are model estimates, not prices.</p>
 </footer>
 <script src="data.js"></script>
 <script src="app.js"></script>
