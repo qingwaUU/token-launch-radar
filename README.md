@@ -1,8 +1,8 @@
 # Token Launch Radar
 
-[![make.fun competition](https://make.fun/c/token-radar-01/badge/competition)](https://make.fun/c/token-radar-01)
-[![make.fun rank](https://make.fun/c/token-radar-01/badge/rank/qingwaUU/token-launch-radar)](https://make.fun/c/token-radar-01)
-[![make.fun reward](https://make.fun/c/token-radar-01/badge/reward/qingwaUU/token-launch-radar)](https://make.fun/c/token-radar-01)
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/qingwaUU/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/qingwaUU/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
 Every pre-token protocol in the snapshot, ranked by the implied value of a token it has not launched yet — with honest uncertainty, launch odds fitted from the protocols that already launched, and a costed farm plan for every row.
 
