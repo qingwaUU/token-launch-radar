@@ -27,12 +27,12 @@
   med.sort(function (a, b) { return a - b; });
   var medianImplied = med.length ? med[Math.floor(med.length / 2)] : 0;
   $('kpis').innerHTML = [
-    ['Protocols ranked', D.board_size], ['Watchlist', D.watchlist_size], ['Early (below floor)', D.early_size],
-    ['Median implied', money(medianImplied)], ['FARM verdicts', farmN], ['Model R²', D.value.r2.toFixed(2)],
+    ['Protocols ranked', D.board_size],
+    ['Median implied', money(medianImplied)], ['FARM verdicts', farmN],
     ['LOO improvement', '×' + D.value.loo_factor.toFixed(2)], ['Walk-forward', '×' + D.value.wf_factor.toFixed(2)],
   ].map(function (k) { return '<div class="kpi"><b>' + k[1] + '</b><span>' + k[0] + '</span></div>'; }).join('');
   var ig = D.integrity;
-  $('integrity').textContent = 'Integrity — all ' + ig.total + ' protocols accounted for: ' + ig.ranked + ' ranked (' + ig.watchlist + ' watchlist + ' + ig.early + ' early) + ' + ig.live_with_mcap + ' live with market cap + ' + ig.live_no_mcap + ' live without market cap + ' + ig.excluded_category + ' excluded by category + ' + ig.excluded_versioned + ' excluded as versioned pools + ' + ig.excluded_wrapped + ' excluded as wrapped or staked = ' + ig.total + '. Snapshot ' + D.as_of + '.';
+  $('integrity').textContent = 'Integrity — all ' + ig.total + ' protocols accounted for: ' + ig.ranked + ' ranked (' + ig.watchlist + ' watchlist + ' + ig.early + ' early) + ' + ig.live_with_mcap + ' live, with mcap + ' + ig.live_no_mcap + ' live, no mcap + ' + ig.excluded_category + ' excluded (category) + ' + ig.excluded_versioned + ' excluded (versioned) + ' + ig.excluded_wrapped + ' excluded (wrapped) = ' + ig.total + '. Snapshot ' + D.as_of + '.';
 
   // ---- filters
   var cats = {}, chains = {};
@@ -81,7 +81,7 @@
 
   function render() {
     var rows = filtered();
-    $('count').textContent = rows.length + ' of ' + D.rows.length + ' protocols shown. Implied values are model estimates with a P25–P75 range; the detail view shows the wider P10–P90 band.';
+    $('count').textContent = rows.length + ' of ' + D.rows.length + ' protocols shown. Implied values are model estimates; the detail view shows the wider P10–P90 band.';
     $('rows').innerHTML = rows.map(function (r) {
       var ch = r[4] ? r[4].split('|') : [];
       var chTxt = ch.slice(0, 2).join(', ') + (ch.length > 2 ? ' +' + (ch.length - 2) : '');
@@ -122,22 +122,28 @@
 
   // ---- farm plan, regenerated in-page from the row (same rules as the program)
   var L2 = { Arbitrum: 1, Base: 1, Optimism: 1, zkSync: 1, Linea: 1, Scroll: 1, Starknet: 1 };
-  function farmPlan(r) {
+  function farmPlan(r, capital) {
     var chains = r[4] ? r[4].split('|') : [];
     var chain = chains[0] || 'its main chain';
     var perTx = GAS[chain] === undefined ? 0.5 : GAS[chain];
-    var capital = r[5] >= 5e9 ? 250 : r[5] >= 1e9 ? 150 : r[5] >= 1e8 ? 100 : 50;
     var hold = r[7] === null ? 30 : r[7] < 180 ? 60 : r[7] < 365 ? 45 : 30;
     var txs = 5 + Math.floor(hold / 7);
     var moveCost = L2[chain] ? 3 : perTx;
     var gas = (txs - 1) * perTx + moveCost, hours = 0.25 + (txs * 10) / 60 + 10 / 60, timeCost = hours * 25;
-    var gasFloor = Math.ceil((4 * gas) / 50) * 50;
-    if (gasFloor > capital) capital = gasFloor;
+    if (capital === undefined) {
+      capital = r[5] >= 5e9 ? 250 : r[5] >= 1e9 ? 150 : r[5] >= 1e8 ? 100 : 50;
+      var gasFloor = Math.ceil((4 * gas) / 50) * 50;
+      if (gasFloor > capital) capital = gasFloor;
+    }
     var charge = capital * 0.05 * (hold / 365);
     var total = gas + timeCost + charge;
-    var be = (total / r[8]) * 100;
+    var beRaw = (total / r[8]) * 100;
+    var be = Math.round(beRaw * 10000) / 10000;
     var net = (r[8] * 0.0001 - total) / hours;
-    return { chain: chain, perTx: perTx, moveCost: moveCost, capital: capital, hold: hold, gas: gas, hours: hours, timeCost: timeCost, charge: charge, total: total, be: be, net: net, verdict: be < 0.002 ? 0 : be < 0.02 ? 1 : 2 };
+    return { chain: chain, perTx: perTx, moveCost: moveCost, capital: capital, hold: hold, gas: gas, hours: Math.round(hours * 100) / 100, timeCost: timeCost, charge: charge, total: total, be: be, net: net, verdict: beRaw < 0.002 ? 0 : beRaw < 0.02 ? 1 : 2 };
+  }
+  function tierVerdicts(r) {
+    return [100, 500, 2000].map(function (c) { var p = farmPlan(r, c); return { v: p.verdict, be: p.be }; });
   }
   function actionFor(r, p) {
     var c = (r[3] || '').toLowerCase();
@@ -176,6 +182,7 @@
     return 'Move the funds to ' + chain + ' and keep a little of its native token aside for fees.';
   }
   function farmSteps(r, p) {
+    var t = tierVerdicts(r);
     return [
       ['Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', 'under $3 of gas for the first transaction', '5 minutes'],
       [actionFor(r, p), '$' + p.capital + ' of capital and about $' + (p.perTx * 2).toFixed(2) + ' of gas on ' + p.chain, '15 minutes to set up'],
@@ -186,6 +193,7 @@
       ['Open the protocol\'s points or rewards dashboard each week and confirm the balance moves; if a week shows nothing, repeat the qualifying action before the next snapshot.', 'no fee to check', '5 minutes a week'],
       ['Only interact through the protocol\'s own site and its published links; never follow an airdrop link from a DM or a search ad, and verify the contract address on the chain explorer first.', 'no fee', '5 minutes'],
       ['The plan costs about $' + p.total.toFixed(2) + ' all in and breaks even if your airdrop share reaches ' + p.be.toFixed(4) + '% of the implied value: verdict ' + V[p.verdict] + '.', 'about $' + p.total.toFixed(2) + ' in gas, time and capital charge', p.hours + ' hours of your time'],
+      ['Deposit tiers: $100 ' + V[t[0].v] + ' (' + t[0].be.toFixed(4) + '%), $500 ' + V[t[1].v] + ' (' + t[1].be.toFixed(4) + '%), $2,000 ' + V[t[2].v] + ' (' + t[2].be.toFixed(4) + '%) — size to the tier that stays FARM.', 'the same plan, sized differently', 'the same hold as the plan'],
     ];
   }
 
@@ -210,8 +218,8 @@
       '<div class="cell"><b>' + Math.round(r[11] * 100) + '%</b><span>Launch odds</span></div>' +
       '<div class="cell"><b><span class="badge ' + V[p.verdict].toLowerCase() + '">' + V[p.verdict] + '</span></b><span>Farm verdict</span></div>' +
       '</div>' +
-      '<p>Implied value = peer-implied FDV × launch odds × own-token share (' + D.own_token_share + '). The range comes from the value fit\'s leave-one-out residuals: the middle half of launched peers landed within ×' + Math.exp(D.value.q25).toFixed(2) + ' to ×' + Math.exp(D.value.q75).toFixed(2) + ' of the fit.' + (w > 1 ? ' This row\'s bands are widened ×' + w.toFixed(2) + ' because fewer than 20 peers sit within ±0.5 log TVL of it.' : '') + '</p>' +
-      '<h3>Farm plan</h3><p>Capital $' + p.capital + ' · hold ' + p.hold + ' days · gas about $' + p.gas.toFixed(2) + ' · time ' + p.hours + ' hours at $25/h ($' + p.timeCost.toFixed(2) + ') · capital charge $' + p.charge.toFixed(2) + ' · total about $' + p.total.toFixed(2) + '. Break-even airdrop share ' + p.be.toFixed(4) + '%. Net $/hour at a 0.01% farmer share: $' + p.net.toFixed(2) + '.</p>' +
+      '<p>Implied value = peer-implied FDV × launch odds × own-token share (' + D.own_token_share + '). The range is the value fit\'s split-conformal band: the middle half of launched peers landed within ×' + Math.exp(D.value.q25).toFixed(2) + ' to ×' + Math.exp(D.value.q75).toFixed(2) + ' of the fit.' + (w > 1 ? ' This row\'s bands are widened ×' + w.toFixed(2) + ' because fewer than 20 peers sit within ±0.5 log TVL of it.' : '') + '</p>' +
+      '<h3>Farm plan</h3><p>Capital $' + p.capital + ' · hold ' + p.hold + ' days · gas about $' + p.gas.toFixed(2) + ' · time ' + p.hours + ' hours at $25/h ($' + p.timeCost.toFixed(2) + ') · capital charge $' + p.charge.toFixed(2) + ' · total about $' + p.total.toFixed(2) + '. Break-even ' + p.be.toFixed(4) + '%. Net $/hour at 0.01% share: $' + p.net.toFixed(2) + '.</p>' +
       '<p>Try a share: <input id="shareIn" type="number" min="0" step="0.001" value="0.01" style="width:70px"> % of the implied value → net <b id="shareOut"></b>.</p>' +
       '<ol>' + farmSteps(r, p).map(function (s) { return '<li>' + esc(s[0]) + '<small>Cost: ' + esc(s[1]) + '. Time: ' + esc(s[2]) + '.</small></li>'; }).join('') + '</ol>' +
       '<p><a href="#">← Back to the board</a></p>';
@@ -223,16 +231,17 @@
   // ---- methods
   var v = D.value;
   $('methodBody').innerHTML =
-    '<p><b>Value.</b> log(market cap) = ' + v.intercept.toFixed(3) + ' + ' + v.slope.toFixed(3) + ' × log(TVL), an LAD median regression fitted on ' + v.peers + ' launched peers (market cap above zero, no exchange, bridge or liquid-staking category). LAD is the exact least-absolute-deviations line, found by enumerating the lines through pairs of peers. R² ' + v.r2.toFixed(3) + ': TVL explains only about a tenth of log market cap, so the intervals are wide and the board says so. The slope is below one because the market-cap/TVL ratio genuinely falls with size: the quartile medians run 0.94, 0.34, 0.25, 0.07 from the smallest to the largest peers.</p>' +
-    '<p><b>Validation.</b> Two held-out tests, both against a flat-median market-cap/TVL baseline. Leave-one-out: MAE ' + v.loo_mae.toFixed(3) + ' in log space against a baseline ' + v.base_loo_mae.toFixed(3) + ' — an improvement of ×' + v.loo_factor.toFixed(2) + '. Walk-forward (fit on the oldest 70% by listing date, tested on the newest 30%): MAE ' + v.wf_mae.toFixed(3) + ' against a baseline ' + v.base_wf_mae.toFixed(3) + ' — ×' + v.wf_factor.toFixed(2) + '. A term stays in the model only if it beats the kept model on both tests. Two more held-out checks agree: 5-fold cross-validation MAE 1.520 against a baseline 1.743 (×1.15), and repeated 80/20 splits MAE 1.436.</p>' +
-    '<p><b>Launch odds.</b> A current-status survival fit on all ' + D.integrity.total + ' protocols: the launch hazard declines with age, h(a) = ' + D.odds.h0_per_day + ' × exp(−a / ' + D.odds.tau_days + ') per day, times a category multiplier fitted by maximum likelihood (Lending ×2.10, Basis Trading ×1.97, Dexes ×1.57, Yield ×1.48, Risk Curators ×0.41, Onchain Capital Allocator ×0.60; categories with fewer than 10 protocols take the average, ×1.00). The odds fall with age — for the average category, about 81% at 45 days, 72% at a year, 41% at 1,500 days. Calibration: mean predicted 0.50 vs actual 0.51 launched; the largest residual is Dexes (predicted 0.58 vs actual 0.68). TVL and growth add nothing to the hazard and were left out. Missing listing dates take 365 days.</p>' +
-    '<p><b>Implied value.</b> Peer-implied FDV × launch odds × own-token share (' + D.own_token_share + ', a documented assumption: the community and public allocation at launch). Intervals come from the fit\'s leave-one-out residuals in log space: P25 ' + v.q25.toFixed(3) + ', P75 ' + v.q75.toFixed(3) + ', P10 ' + v.q10.toFixed(3) + ', P90 ' + v.q90.toFixed(3) + '. Bands widen where peers are thin: the log-space offsets scale by up to 1.5× where fewer than 20 peers sit within ±0.5 log TVL of the row. A split-half check covered 50% of held-out peers in the P25–P75 band and 73% in the widened P10–P90 band (80% nominal).</p>' +
-    '<p><b>Farm economics (stated assumptions).</b> Gas per transaction by chain (Ethereum $3, most L2s $0.05, Solana $0.01, BSC $0.10, Tron $0.50, others $0.50); a bridge deposit onto an L2 costs $3 of Ethereum gas; time at $25 an hour (15 minutes plus 10 minutes per transaction plus 10 minutes to claim); transactions run 9 to 13 with the hold (setup, chain move, second action, one a week, claim); capital is the TVL tier or enough that the gas stays under a quarter of the position, whichever is larger; capital charged 5% a year; break-even share = total cost ÷ implied value; verdicts FARM below 0.002%, THIN below 0.02%, otherwise SKIP; net $/hour assumes a 0.01% farmer share of the implied value.</p>' +
-    '<p><b>Terms tried and rejected</b> (each failed to beat the kept model on both held-out tests; factors are against the flat baseline):</p>' +
+    '<p><b>What this board is.</b> 198 pre-token protocols ranked by the implied value of a token they have not launched yet. Two fits, both held out against a flat baseline: the value fit (leave-one-out ×1.16, walk-forward ×1.20) and the launch-odds fit. The intervals are split-conformal (coverage below).</p>' +
+    '<p><b>Value.</b> log(market cap) = ' + v.intercept.toFixed(3) + ' + ' + v.slope.toFixed(3) + ' × log(TVL), an LAD median regression fitted on ' + v.peers + ' launched peers (market cap above zero, no exchange, bridge or liquid-staking category). LAD is the least-absolute-deviations line. R² ' + v.r2.toFixed(3) + ': TVL explains only about a tenth of log market cap, so the intervals are wide. The slope is below one: the market-cap/TVL ratio falls with size (quartile medians 0.94, 0.34, 0.25, 0.07).</p>' +
+    '<p><b>Validation.</b> Two held-out tests against a flat-median market-cap/TVL baseline. Leave-one-out: MAE ' + v.loo_mae.toFixed(3) + ' in log space against a baseline ' + v.base_loo_mae.toFixed(3) + ' — ×' + v.loo_factor.toFixed(2) + '. Walk-forward (oldest 70% by listing date, newest 30% tested): MAE ' + v.wf_mae.toFixed(3) + ' against a baseline ' + v.base_wf_mae.toFixed(3) + ' — ×' + v.wf_factor.toFixed(2) + '. A term stays in the model only if it beats the kept model on both tests. Two more checks agree: 5-fold CV MAE 1.520 vs a 1.743 baseline (×1.15), repeated 80/20 splits MAE 1.436.</p>' +
+    '<p><b>Launch odds.</b> A current-status survival fit on all ' + D.integrity.total + ' protocols: the launch hazard declines with age, h(a) = ' + D.odds.h0_per_day + ' × exp(−a / ' + D.odds.tau_days + ') per day, times a category and a chain-group multiplier, both fitted by maximum likelihood (nll 388.3; 396.1 category-only, 429.6 neither). Category: Lending ×2.16, Basis Trading ×2.03, Dexes ×1.60, Yield ×1.44, Risk Curators ×0.35; smaller categories take ×1.00. Chain group: L2 ×1.49, Ethereum ×1.29, Solana ×0.95, other chains ×0.80. For the average category and chain, the odds are about 79% at 45 days, 69% at a year, 35% at 1,500 days. Calibration: mean predicted 0.50 vs actual 0.51; largest residual Dexes (0.55 vs 0.68). TVL and 7-day growth add nothing and were left out — growth even points the wrong way. Missing listing dates take 365 days.</p>' +
+    '<p><b>Implied value.</b> Peer-implied FDV × launch odds × own-token share (' + D.own_token_share + ', a documented assumption: the community and public allocation at launch). Intervals are split-conformal quantiles of the absolute leave-one-out residuals at the (1 + 1/n) level: P25 ' + v.q25.toFixed(3) + ', P75 ' + v.q75.toFixed(3) + ', P10 ' + v.q10.toFixed(3) + ', P90 ' + v.q90.toFixed(3) + '. Bands widen up to 1.5× where fewer than 20 peers sit within ±0.5 log TVL of the row. A split-half check covered 50% of held-out peers in the P25–P75 band and 82% in the widened P10–P90 band (80% nominal).</p>' +
+    '<p><b>Farm economics (stated assumptions).</b> Gas per transaction by chain (Ethereum $3, most L2s $0.05, Solana $0.01, BSC $0.10, Tron $0.50, others $0.50); an L2 bridge deposit costs $3 of Ethereum gas; time at $25 an hour (15 minutes, 10 per transaction, 10 to claim); transactions run 9 to 13 with the hold; capital is the TVL tier, or enough that gas stays under a quarter of it; capital charged 5% a year; break-even share = total cost ÷ implied value; verdicts FARM below 0.002%, THIN below 0.02%, otherwise SKIP; net $/hour assumes a 0.01% farmer share. Each plan also shows the verdict at $100, $500 and $2,000 of capital.</p>' +
+    '<p><b>Terms tried and rejected</b> (each failed to beat the kept model on both held-out tests; factors are against the flat baseline; the table shows each family\'s best variant):</p>' +
     '<table><thead><tr><th>Term</th><th>LOO factor</th><th>Walk-forward factor</th></tr></thead><tbody>' +
     D.rejected.map(function (t) { return '<tr><td>' + esc(t[0]) + '</td><td class="num">×' + t[1].toFixed(2) + '</td><td class="num">×' + t[2].toFixed(2) + '</td></tr>'; }).join('') +
     '</tbody></table>' +
-    '<p><b>Coverage.</b> The board ranks every rankable pre-token protocol: the whole watchlist (the floor, never a ceiling) plus every other rankable protocol below the floor. Excluded: exchanges, bridges, liquid staking and restaking, wrapped and staked products, and versioned pools (a name ending in a release). No protocol name is ever special-cased.</p>';
+    '<p><b>Coverage.</b> The board ranks every rankable pre-token protocol: the whole watchlist (the floor, never a ceiling) plus every other rankable protocol below the floor. Excluded: exchanges, bridges, liquid staking and restaking, wrapped and staked products, and versioned pools (a name ending in a release). No name is ever special-cased.</p>';
 
   // ---- self-check
   function check(name, ok) { return '<li><span class="' + (ok ? 'pass' : 'fail') + '">' + (ok ? 'PASS' : 'FAIL') + '</span> ' + esc(name) + '</li>'; }
