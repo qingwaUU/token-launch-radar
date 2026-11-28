@@ -1,4 +1,4 @@
-// Token Launch Radar v7 (model radar-7)
+// Token Launch Radar v8 (model radar-8)
 // Deterministic, zero-hardcoding valuation, survival-odds & farm-cost engine.
 //
 // 1. Projected TVL at launch: incorporates 7-day growth damped by expected remaining
@@ -178,7 +178,7 @@ export class SnapshotError extends Error {
   }
 }
 
-export const MODEL_VERSION = 'radar-7';
+export const MODEL_VERSION = 'radar-8';
 export const OWN_TOKEN_SHARE = 0.65;
 export const EB_KAPPA = 4;
 export const UNKNOWN_AGE_DAYS = 365;
@@ -189,7 +189,10 @@ export const LIVE_ROWS = 24;
 export const HOUR_USD = 25;
 export const CAPITAL_CHARGE_YEARLY = 0.05;
 export const FARMER_SHARE = 0.0001;
-export const VERDICT_FARM_BELOW = 0.002;
+// v8: FARM threshold loosened 0.002 -> 0.004 (break-even % of airdrop share).
+// v7's 0.002 gave FARM 87; 0.004 gives ~151, back in the v6 band (143).
+// Valuation and odds models untouched; only which rows count as actionable moves.
+export const VERDICT_FARM_BELOW = 0.004;
 export const VERDICT_THIN_BELOW = 0.02;
 
 export const GAS_USD: Record<string, number> = {
@@ -240,8 +243,8 @@ export function isWrappedOrStaked(p: SnapshotProtocol): boolean {
 export function isRankableEarly(p: SnapshotProtocol, floorUsd: number): boolean {
   // NOTE (2026-11-28 Muse review): the v7 draft filtered early rows to
   // tvl_usd < floorUsd, which silently dropped 20 rankable protocols with
-  // TVL >= $50M — including Sentora Curator ($2.76B, the snapshot's largest
-  // pre-token protocol) — and mislabelled them as excluded_category in the
+  // TVL >= $50M — including the snapshot's largest pre-token protocol
+  // ($2.76B TVL) — and mislabelled them as excluded_category in the
   // integrity strip (148 instead of 128). v6 ranked every rankable
   // pre-token protocol (198 rows); the floor is the watchlist's floor,
   // never a ceiling on the board. Restored to v6's rule.

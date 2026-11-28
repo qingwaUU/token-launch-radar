@@ -1,4 +1,4 @@
-// Token Launch Radar v7 frontend — deterministic rendering from window.RADAR (../data.js).
+// Token Launch Radar v8 frontend — deterministic rendering from window.RADAR (../data.js).
 // Compact row tuple:
 // [0:rank, 1:slug, 2:name, 3:cat, 4:chains, 5:tvl, 6:projTvl, 7:chg7d, 8:age,
 //  9:implied, 10:odds, 11:fdv, 12:widen, 13:verdict, 14:bePct, 15:netPerH,
@@ -232,7 +232,9 @@
     var capCharge = cap * 0.05 * (hold / 365);
     var total = gas + hrs * 25 + capCharge;
     var be = (total / r[9]) * 100;
-    var verd = be < 0.002 ? 'FARM' : be < 0.02 ? 'THIN' : 'SKIP';
+    // Mirrors lib/model.ts VERDICT_FARM_BELOW (v8: 0.004) / VERDICT_THIN_BELOW (0.02):
+    // the detail drawer's verdict must match the board's verdict for the same row.
+    var verd = be < 0.004 ? 'FARM' : be < 0.02 ? 'THIN' : 'SKIP';
     var c = (r[3] || '').toLowerCase();
     var act = c.indexOf('dex') >= 0 ? 'Provide $' + cap + ' liquidity to ' + r[2] + '\'s main pool on ' + chain + '.' :
       c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 ? 'Supply $' + cap + ' USDC to ' + r[2] + ' on ' + chain + '.' :
@@ -331,7 +333,7 @@
   $('methodBody').innerHTML =
     '<p><b>1. Valuation (TVL + 7d Growth + Age):</b> Each protocol\'s TVL is projected to expected launch using winsorized 7-day growth (clamped −30%..+60%) weighted by an age-damped remaining horizon 0.6×(0.5 + 0.5·exp(−age/1095)). A Theil-Sen median regression fitted at runtime on ' + v.peers + ' launched peers estimates log(market cap), converted to expected dollar FDV via P20–P80 winsorized Duan smearing (×' + v.smearing.toFixed(2) + '). Implied value = Expected FDV × Conditional Launch Odds × 0.65.</p>' +
     '<p><b>2. Conditional Launch Odds:</b> Fitted at runtime across all ' + D.odds.fitted_on + ' protocols via maximum-likelihood current-status survival h(a) = ' + D.odds.h0_per_day + '·exp(−a/' + D.odds.tau_days + ') with Gamma(' + D.odds.kappa + ',' + D.odds.kappa + ') Empirical Bayes category shrinkage (no manual overrides). Board odds equal P(future launch | pre-token at age a).</p>' +
-    '<p><b>3. Farm Economics:</b> Chain-specific gas (Ethereum $3, L2s $0.05 + $3 bridge, Solana/Monad/Sui $0.01), farmer time at $25/h, and 5%/yr capital opportunity cost determine break-even share (FARM &lt;0.002%, THIN &lt;0.02%, else SKIP).</p>';
+    '<p><b>3. Farm Economics:</b> Chain-specific gas (Ethereum $3, L2s $0.05 + $3 bridge, Solana/Monad/Sui $0.01), farmer time at $25/h, and 5%/yr capital opportunity cost determine break-even share (FARM &lt;0.004%, THIN &lt;0.02%, else SKIP).</p>';
 
   // ---- Events & Exports
   $('q').addEventListener('input', function () { state.q = this.value; writeHash(currentDetail()); render(); });
@@ -358,11 +360,11 @@
   $('csvBtn').addEventListener('click', function () {
     var head = 'rank,slug,name,category,tvl_usd,change_7d,age_days,implied_value_usd,launch_odds,verdict,break_even_pct,net_usd_per_hour';
     var lines = [head].concat(filtered().map(function (r) { return [r[0], r[1], '"' + r[2].replace(/"/g, '""') + '"', r[3], r[5], r[7], r[8], r[9], r[10], V[r[13]], r[14], r[15]].join(','); }));
-    download('token-radar-v7.csv', lines.join('\n') + '\n', 'text/csv');
+    download('token-radar-v8.csv', lines.join('\n') + '\n', 'text/csv');
   });
   $('jsonBtn').addEventListener('click', function () {
     var out = filtered().map(function (r) { return { rank: r[0], slug: r[1], name: r[2], category: r[3], tvl_usd: r[5], implied_value_usd: r[9], launch_odds: r[10], verdict: V[r[13]], break_even_pct: r[14] }; });
-    download('token-radar-v7.json', JSON.stringify(out, null, 2) + '\n', 'application/json');
+    download('token-radar-v8.json', JSON.stringify(out, null, 2) + '\n', 'application/json');
   });
   $('copyBtn').addEventListener('click', function () {
     var b = this; b.textContent = 'Copied';
