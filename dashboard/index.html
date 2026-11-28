@@ -3,19 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar</title>
+<title>Token Launch Radar — Pre-Token Valuation &amp; Farm Planner</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header>
-  <h1>Token Launch Radar</h1>
-  <p class="sub">Every pre-token protocol in the snapshot, ranked by the implied value of a token it has not launched yet.</p>
+  <div class="brand-row">
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="sub">Pre-token protocols ranked by implied launch value: age-damped 7d TVL projection, Theil-Sen peer fit, and Empirical Bayes survival odds.</p>
+    </div>
+    <div class="meta-pill" id="metaPill">Snapshot</div>
+  </div>
   <div id="kpis" class="kpis"></div>
-  <p id="integrity" class="integrity"></p>
-  <p class="integrity"><b>What the board says.</b> Top five: Sentora Curator $30.9M, Steakhouse $29.5M, Gauntlet $22.9M, USDD $22.4M, Veda $20.1M — $125.7M together. Number one holds $2.76B TVL, is 407 days old, up 2.4% this week. 143 of 198 rows are FARM. Every value is peer-implied FDV × launch odds × 0.65; the "If it launches" column shows the value before the odds discount. The methods section shows the fits and what was rejected.</p>
-  <p id="picks" class="integrity"></p>
+  <div id="summaryBar" class="banner"></div>
+  <div id="picksBar" class="banner accent-banner"></div>
 </header>
+
 <main>
+  <section class="charts-grid" aria-label="Model diagnostics">
+    <div class="chart-card">
+      <div class="chart-head"><b>Peer Valuation Fit</b><span id="fitSub"></span></div>
+      <div id="scatterSvg"></div>
+    </div>
+    <div class="chart-card">
+      <div class="chart-head"><b>Conditional Launch Odds by Age</b><span id="oddsSub"></span></div>
+      <div id="survivalSvg"></div>
+    </div>
+  </section>
+
   <section class="controls" aria-label="Search and filter">
     <input id="q" type="search" placeholder="Search name or slug (Ctrl+K)" aria-label="Search protocols">
     <select id="fCat" aria-label="Filter by category"><option value="">All categories</option></select>
@@ -31,35 +47,51 @@
     <button id="copyBtn" type="button">Copy link</button>
   </section>
   <p id="count" class="count"></p>
-  <section id="detail" hidden></section>
+
+  <section id="detail" hidden aria-label="Protocol detail"></section>
+
   <section id="boardWrap">
     <table id="board">
       <thead><tr>
-        <th data-k="0">#</th><th data-k="2">Protocol</th><th data-k="3">Category</th><th data-k="4">Chains</th>
-        <th data-k="5">TVL</th><th data-k="6">7d</th><th data-k="7">Age</th>
-        <th data-k="8">Implied value</th><th data-k="14">If it launches</th><th data-k="9">Odds</th><th data-k="10">Farm</th><th data-k="11">Break-even</th>
+        <th data-k="0">#</th>
+        <th data-k="2">Protocol</th>
+        <th data-k="3">Category</th>
+        <th data-k="4">Chains</th>
+        <th class="num" data-k="5">TVL</th>
+        <th class="num" data-k="7">7d</th>
+        <th class="num" data-k="8">Age</th>
+        <th class="num" data-k="9">Implied Value</th>
+        <th class="num" data-k="11">If It Launches</th>
+        <th class="num" data-k="10">Odds</th>
+        <th data-k="13">Farm</th>
+        <th class="num" data-k="14">Break-even</th>
+        <th class="num" data-k="15">Net $/h</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
   </section>
-  <section id="evidence"><h2>Out-of-sample evidence</h2><div id="evidenceBody"></div></section>
-  <section id="liveWrap">
-    <h2>Already trading</h2>
-    <table id="live"><thead><tr><th>Protocol</th><th>Category</th><th>Chains</th><th>TVL</th><th>Market cap</th><th>7d</th></tr></thead><tbody id="liveRows"></tbody></table>
+
+  <section class="two-col" id="evidenceAndLive">
+    <div class="panel">
+      <h2>Out-of-Sample Evidence</h2>
+      <div id="evidenceBody"></div>
+    </div>
+    <div class="panel">
+      <h2>Already Trading (Top Live Peers)</h2>
+      <table id="live"><thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market Cap</th><th class="num">7d</th></tr></thead><tbody id="liveRows"></tbody></table>
+    </div>
   </section>
-  <section id="methods">
-    <h2>How the numbers are made</h2>
+
+  <section class="panel" id="methods">
+    <h2>Methodology &amp; Assumptions</h2>
     <div id="methodBody"></div>
   </section>
-  <section id="checks">
-    <h2>Self-check</h2>
-    <ul id="checkList"></ul>
-  </section>
 </main>
+
 <footer>
-  <p>Snapshot 2026-11-14, DeFiLlama. Values are model estimates, not prices.</p>
+  <p>Snapshot 2026-11-14 (DeFiLlama). Implied values are deterministic model estimates, not financial advice or price predictions.</p>
 </footer>
-<script src="data.js"></script>
+<script src="../data.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
